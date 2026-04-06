@@ -20,7 +20,6 @@ from scipy.sparse.linalg import lsqr, minres, spsolve
 from threadpoolctl import threadpool_limits
 from multiprocessing.pool import ThreadPool
 import multiprocessing as mp
-import threading
 
 
 def _flattened_size(shape):
@@ -47,8 +46,7 @@ class ValueFuncLayer(torch.nn.Module):
     """
     Differentiable value function layer for continuous APQP problems.
     """
-    
-    _cvxpy_lock = threading.Lock() # to ensure thread-safe at the .get_problem_data() stage
+
     _modified_solver_list = {"SCS", "OSQP", "QPALM", "PROXQP"}
     
     def __init__(self, problem: cp.Problem, max_n_cores: int = os.cpu_count()) -> None:
@@ -178,14 +176,7 @@ class ValueFuncLayer(torch.nn.Module):
             cvxpy_prob.param_dict[key].value = value
         warm_start_solution_dict = {} if warm_start_solution_dict is None else warm_start_solution_dict
 
-        start_time = time.time()
-        lock_wait_start = time.perf_counter()
-        with ValueFuncLayer._cvxpy_lock:
-            lock_hold_start = time.perf_counter()
-            data, chain, inverse_data = cvxpy_prob.get_problem_data(solver)
-            lock_hold_time = time.perf_counter() - lock_hold_start
-        lock_wait_time = (time.perf_counter() - lock_wait_start) - lock_hold_time
-        canon_time = time.time() - start_time
+        data, chain, inverse_data = cvxpy_prob.get_problem_data(solver)
 
         if solver.upper() in ValueFuncLayer._modified_solver_list:
             cache_ready = getattr(cvxpy_prob, "_lapso_update_cache_ready", False)
@@ -200,11 +191,6 @@ class ValueFuncLayer(torch.nn.Module):
             data,
             chain,
             inverse_data,
-            {
-                "canon_time": canon_time,
-                "lock_wait_time": lock_wait_time,
-                "lock_hold_time": lock_hold_time,
-            },
         )
 
     @staticmethod
@@ -215,14 +201,15 @@ class ValueFuncLayer(torch.nn.Module):
             data,
             chain,
             inverse_data,
-            prep_time_dict,
             solver,
             warm_start,
             verbose,
             solver_args,
         ) = args
 
-        start_time = time.time()
+        worker_start_time = time.time()
+
+        solve_via_data_start_time = time.time()
         soln = chain.solve_via_data(
             problem=cvxpy_prob,
             data=data,
@@ -230,11 +217,16 @@ class ValueFuncLayer(torch.nn.Module):
             verbose=verbose,
             solver_opts=solver_args,
         )
+        solve_via_data_time = time.time() - solve_via_data_start_time
+
         ValueFuncLayer._ensure_solver_options_in_inverse_data(inverse_data, solver_args)
+
+        unpack_start_time = time.time()
         cvxpy_prob.unpack_results(soln, chain, inverse_data)
+        unpack_time = time.time() - unpack_start_time
+
         if solver.upper() in ValueFuncLayer._modified_solver_list:
             cvxpy_prob._lapso_update_cache_ready = True
-        solve_time = time.time() - start_time
 
         if cvxpy_prob.status == "optimal_inaccurate":
             warnings.warn(
@@ -243,15 +235,24 @@ class ValueFuncLayer(torch.nn.Module):
         elif cvxpy_prob.status != "optimal":
             raise ValueError(f"The problem is not solved. Status: {cvxpy_prob.status}")
 
-        time_dict = dict(prep_time_dict)
-        time_dict["solve_time"] = solve_time
+        worker_total_time = time.time() - worker_start_time
+        solver_internal_run_time = getattr(getattr(soln, "info", None), "run_time", None)
+        if solver_internal_run_time is not None and solver.upper() == "PROXQP":
+            # PROXQP reports run_time in microseconds, unlike OSQP/QPALM.
+            solver_internal_run_time = solver_internal_run_time / 1e6
+
         return (
             cvxpy_prob.variables()[0].value,
             cvxpy_prob.constraints[0].dual_value,
             cvxpy_prob.constraints[1].dual_value,
             cvxpy_prob.value,
             soln,
-            time_dict,
+            {
+                "worker_total_time": worker_total_time,
+                "solve_via_data_time": solve_via_data_time,
+                "unpack_time": unpack_time,
+                "solver_internal_run_time": solver_internal_run_time,
+            },
         )
     
     @staticmethod
@@ -270,6 +271,9 @@ class ValueFuncLayer(torch.nn.Module):
         solver_args = {} if solver_args is None else solver_args
 
         warm_list = warm_start_solution_dict_list if warm_start_solution_dict_list is not None else [{} for _ in range(batch_size)]
+        
+        
+        start_time = time.time()
 
         # Phase 1 (serial): prepare problem data for each sample.
         prepared_list = []
@@ -288,14 +292,16 @@ class ValueFuncLayer(torch.nn.Module):
                     prepared[1],
                     prepared[2],
                     prepared[3],
-                    prepared[4],
                     solver,
                     warm_start,
                     verbose,
                     solver_args,
                 )
             )
-
+        
+        canon_time = time.time() - start_time
+        
+        start_time = time.time()
         # Phase 2 (parallel): solve via prepared data.
         if pool is None:
             results = [ValueFuncLayer._solve_prepared_single_sample(args) for args in prepared_list]
@@ -303,9 +309,11 @@ class ValueFuncLayer(torch.nn.Module):
             with threadpool_limits(limits=1):
                 results = pool.map(ValueFuncLayer._solve_prepared_single_sample, prepared_list)
         
-        return results # list of tuples of single-forward pass results
+        solve_time = time.time() - start_time
+        
+        return results, canon_time, solve_time # list of tuples of single-forward pass results
     
-    def _summarize_results(self, results: list):
+    def _summarize_results(self, results: list, canon_time: float, solve_time: float):
         
         # results: list of tuples of single_forward pass results, see _solve_single_sample
         
@@ -317,17 +325,23 @@ class ValueFuncLayer(torch.nn.Module):
         dual_ineq_batch = np.zeros((batch_size, self.n_ineq_standard))
         optimal_value_batch = []
         internal_soln_batch = []
-        time_batch = []
+        sample_time_batch = []
+        time_batch = {
+            "canon_time": canon_time,
+            "solve_time": solve_time,
+        }
         
         for i, result in enumerate(results):
             # 0: x, 1: dual_eq, 2: dual_ineq, 3: optimal value, 
-            # 4: internal soln, 5: time
+            # 4: internal soln, 
             x_batch[i] = result[0]
             dual_eq_batch[i] = result[1]
             dual_ineq_batch[i] = result[2] # (n_ineq, batch_size)
             optimal_value_batch.append(result[3])
             internal_soln_batch.append(result[4])
-            time_batch.append(result[5])
+            sample_time_batch.append(result[5])
+
+        time_batch["sample_times"] = sample_time_batch
         
         return x_batch, dual_eq_batch, dual_ineq_batch, optimal_value_batch, internal_soln_batch, time_batch
     
@@ -411,7 +425,7 @@ class ValueFuncLayer(torch.nn.Module):
         if n_cores == -1:
             n_cores = min(batch_size, os.cpu_count())
         use_pool = self.forward_pool if n_cores != 1 else None
-        results = ValueFuncLayer._solve_parallel(
+        results, canon_time, solve_time = ValueFuncLayer._solve_parallel(
             cvxpy_prob_list,
             param_dict_list,
             warm_start=warm_start,
@@ -431,7 +445,7 @@ class ValueFuncLayer(torch.nn.Module):
         # param_list_tensor: [param_value_tensor (batch_size, param_size)]
         # param_dict_numpy: {"param_name": param_value_tensor (batch_size, param_size)}
         
-        return results, solution_cache_list, batch_size, param_list_tensor, param_dict_numpy
+        return results, solution_cache_list, batch_size, param_list_tensor, param_dict_numpy, canon_time, solve_time
     
     def _update_solution_cache(self, solver, batch_size, idx_list, internal_soln_batch):
         for i in range(batch_size):
@@ -475,7 +489,7 @@ class ValueFuncLayer(torch.nn.Module):
         
         
         (results, solution_cache_list, 
-            batch_size, param_list_tensor, param_dict_numpy) = self.forward_solve(param_dict, 
+            batch_size, param_list_tensor, param_dict_numpy, canon_time, solve_time) = self.forward_solve(param_dict, 
                                                             idx_list, 
                                                             warm_start, 
                                                             update, 
@@ -487,7 +501,7 @@ class ValueFuncLayer(torch.nn.Module):
         
         
         (x_batch, dual_eq_batch, dual_ineq_batch, optimal_value_batch, 
-            internal_soln_batch, time_batch) = self._summarize_results(results)
+            internal_soln_batch, time_batch) = self._summarize_results(results, canon_time, solve_time)
         if warm_start and solver.upper() in self._modified_solver_list:
             self._update_solution_cache(solver, batch_size, idx_list, internal_soln_batch)
         

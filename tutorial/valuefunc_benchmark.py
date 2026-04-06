@@ -55,7 +55,6 @@ def _capture_cvxpylayers_solver_kwargs():
     finally:
         diffcp_if.diffcp.solve_and_derivative_batch = original
 
-
 def _random_matrix(rng, rows, cols, matrix_format="dense", density=0.15):
     if matrix_format == "sparse":
         return sp.random(rows, cols, density=density, format="csc", random_state=rng, data_rvs=rng.standard_normal)
@@ -141,7 +140,6 @@ def run_stream(
     layer,
     param_dict,
     batch_size,
-    epochs,
     warm_start,
     update,
     solver,
@@ -156,87 +154,84 @@ def run_stream(
     q_grads = []
     h_grads = []
     b_grads = []
+    
     total_wall = 0.0
-    total_canon = 0.0
-    total_solve = 0.0
-    total_backward = 0.0
+    total_canon_time = 0.0
+    total_solve_time = 0.0
+    total_backward_time = 0.0
+    
+    for q_batch, h_batch, b_batch, sample_idx_batch in data_loader:
+        batch_sample_idx = sample_idx_batch.detach().cpu().tolist()
+        # Build batch-local leaf tensors with shape (batch_size, dim).
+        # This avoids non-leaf slice grad issues when collecting per-batch grads.
+        batch_param = {
+            "q": q_batch.detach().clone().requires_grad_(param_dict["q"].requires_grad),
+            "h": h_batch.detach().clone().requires_grad_(param_dict["h"].requires_grad),
+            "b": b_batch.detach().clone().requires_grad_(param_dict["b"].requires_grad),
+        }
+        
+        t0 = time.time()
+        with torch.enable_grad():
+            value_batch, _, _, _, internal_soln_batch, time_batch = layer(
+                param_dict=batch_param,
+                idx_list=batch_sample_idx,
+                warm_start=warm_start,
+                update=update,
+                solver=solver,
+                solver_args=solver_args,
+                n_cores=n_cores,
+                verbose=verbose,
+            )
+        
+        total_canon_time += time_batch["canon_time"]
+        total_solve_time += time_batch["solve_time"]
 
-    for ep in range(epochs):
-
-        for q_batch, h_batch, b_batch, sample_idx_batch in data_loader:
-            batch_sample_idx = sample_idx_batch.detach().cpu().tolist()
-            # Build batch-local leaf tensors with shape (batch_size, dim).
-            # This avoids non-leaf slice grad issues when collecting per-batch grads.
-            batch_param = {
-                "q": q_batch.detach().clone().requires_grad_(param_dict["q"].requires_grad),
-                "h": h_batch.detach().clone().requires_grad_(param_dict["h"].requires_grad),
-                "b": b_batch.detach().clone().requires_grad_(param_dict["b"].requires_grad),
-            }
-            
-            t0 = time.time()
-            with torch.enable_grad():
-                value_batch, _, _, _, internal_soln_batch, time_batch = layer(
-                    param_dict=batch_param,
-                    idx_list=batch_sample_idx,
-                    warm_start=warm_start,
-                    update=update,
-                    solver=solver,
-                    solver_args=solver_args,
-                    n_cores=n_cores,
-                    verbose=verbose,
+        sample_time_batch = time_batch.get("sample_times", [])
+        if sample_time_batch:
+            worker_total_batch = np.array([t["worker_total_time"] for t in sample_time_batch], dtype=float)
+            solve_via_data_batch = np.array([t["solve_via_data_time"] for t in sample_time_batch], dtype=float)
+            unpack_batch = np.array([t["unpack_time"] for t in sample_time_batch], dtype=float)
+            solver_internal_batch = np.array(
+                [
+                    np.nan if t["solver_internal_run_time"] is None else float(t["solver_internal_run_time"])
+                    for t in sample_time_batch
+                ],
+                dtype=float,
+            )
+            print(
+                "Worker timing summary "
+                f"| total mean/max: {worker_total_batch.mean():.4f}/{worker_total_batch.max():.4f} "
+                f"| solve_via_data mean/max: {solve_via_data_batch.mean():.4f}/{solve_via_data_batch.max():.4f} "
+                f"| unpack mean/max: {unpack_batch.mean():.4f}/{unpack_batch.max():.4f}"
+            )
+            if not np.all(np.isnan(solver_internal_batch)):
+                gap_batch = solve_via_data_batch - solver_internal_batch
+                print(
+                    "Solver-vs-wrapper summary "
+                    f"| internal run mean/max: {np.nanmean(solver_internal_batch):.4f}/{np.nanmax(solver_internal_batch):.4f} "
+                    f"| wrapper gap mean/max: {np.nanmean(gap_batch):.4f}/{np.nanmax(gap_batch):.4f}"
                 )
-            
-            canon_time = []
-            solve_time = []
-            for t in time_batch:
-                canon_time.append(t["canon_time"])
-                solve_time.append(t["solve_time"])
-            
-            total_time_internal = np.array(canon_time) + np.array(solve_time)
-            max_time_idx_internal = np.argmax(total_time_internal)
-            print(f"canon time: {np.mean(canon_time):.4f}, max: {canon_time[max_time_idx_internal]:.4f}")
-            print(f"solve time: {np.mean(solve_time):.4f}, max: {solve_time[max_time_idx_internal]:.4f}")
-            
-            if solver.upper() == "OSQP":
-                iter_batch = [internal_soln_batch[i].info.iter for i in range(len(internal_soln_batch))]
-                solve_time_batch = [internal_soln_batch[i].info.solve_time for i in range(len(internal_soln_batch))]
-                setup_time_batch = [internal_soln_batch[i].info.setup_time for i in range(len(internal_soln_batch))]
-                update_time_batch = [internal_soln_batch[i].info.update_time for i in range(len(internal_soln_batch))]
-                run_time_batch = [internal_soln_batch[i].info.run_time for i in range(len(internal_soln_batch))]
-                polish_time_batch = [internal_soln_batch[i].info.polish_time for i in range(len(internal_soln_batch))]
-                print(f"iter: {iter_batch}")
-                print(f"solve time: {np.round(solve_time_batch, 4)}")
-                print(f"setup time: {np.round(setup_time_batch, 4)}")
-                print(f"update time: {np.round(update_time_batch, 6)}")
-                print(f"polish time: {np.round(polish_time_batch, 6)}")
-                print(f"run time: {np.round(run_time_batch, 4)}")
-                
-            # backward pass
-            loss = value_batch.sum()
-            
-            t1 = time.time()
-            loss.backward()
-            
-            q_grads.append(batch_param["q"].grad.detach().cpu().numpy())
-            h_grads.append(batch_param["h"].grad.detach().cpu().numpy())
-            b_grads.append(batch_param["b"].grad.detach().cpu().numpy())
-            total_backward += time.time() - t1
-            
-            all_values.append(value_batch.detach().cpu().numpy())
-            
-            total_wall += time.time() - t0
+        # backward pass
+        loss = value_batch.sum()
+        
+        t1 = time.time()
+        loss.backward()
+        
+        q_grads.append(batch_param["q"].grad.detach().cpu().numpy())
+        h_grads.append(batch_param["h"].grad.detach().cpu().numpy())
+        b_grads.append(batch_param["b"].grad.detach().cpu().numpy())
+        total_backward_time += time.time() - t1
+        
+        all_values.append(value_batch.detach().cpu().numpy())
+        
+    total_wall += time.time() - t0
 
-            # Internal timing returned per sample.
-            # summed over all samples even in parallel mode
-            for t in time_batch:
-                total_canon += float(t["canon_time"])
-                total_solve += float(t["solve_time"])
     return {
         "values": np.concatenate(all_values, axis=0),
         "wall_time": total_wall,
-        "canon_time_sum": total_canon,
-        "solve_time_sum": total_solve,
-        "backward_time_sum": total_backward,
+        "canon_time": total_canon_time,
+        "solve_time": total_solve_time,
+        "backward_time": total_backward_time,
         "q_grads": np.concatenate(q_grads, axis=0),
         "h_grads": np.concatenate(h_grads, axis=0),
         "b_grads": np.concatenate(b_grads, axis=0),
@@ -248,7 +243,7 @@ def run_value_layer_benchmark(args):
     print("\n" + "=" * 95)
     print(
         f"ValueFuncLayer multi-batch benchmark | noise={args.noise} | solver={args.solver.upper()} | "
-        f"samples={args.samples}, batch={args.batch_size}, epochs={args.epochs}, n_cores={args.n_cores}"
+        f"samples={args.samples}, batch={args.batch_size}, n_cores={args.n_cores}"
     )
     print("=" * 95)
     
@@ -309,11 +304,11 @@ def run_value_layer_benchmark(args):
         # Prime cache from base data before perturbed stream.
         print(f"...Running mode={mode_name}...")
         # Re-solve the base whenever the mode is changed.
+        print("> Running base data...")
         _ = run_stream(
             layer,
             base_data,
             batch_size=args.batch_size,
-            epochs=1,
             warm_start=warm, 
             update=update,
             solver=solver_name,
@@ -323,11 +318,11 @@ def run_value_layer_benchmark(args):
         )
         
         # run the benchmark for the perturbed data
+        print("> Running perturbed data...")
         result = run_stream(
             layer,
             pert_data,
             batch_size=args.batch_size,
-            epochs=args.epochs,
             warm_start=warm,
             update=update,
             solver=solver_name,
@@ -344,6 +339,9 @@ def run_value_layer_benchmark(args):
             # compare each mode with the cold start baseline
             baseline_values = vals.copy()
             baseline_time = result["wall_time"]
+            baseline_canon_time = result["canon_time"]
+            baseline_solve_time = result["solve_time"]
+            baseline_backward_time = result["backward_time"]
             baseline_q_grads = q_grads.copy()
             baseline_h_grads = h_grads.copy()
             baseline_b_grads = b_grads.copy()
@@ -365,15 +363,15 @@ def run_value_layer_benchmark(args):
                 mode_name,
                 result["wall_time"],
                 speedup,
-                result["canon_time_sum"],
-                result["solve_time_sum"],
-                result["backward_time_sum"],
+                result["canon_time"],
+                result["solve_time"],
+                result["backward_time"],
             )
         )
 
-    print(f"{'mode':28s} {'wall(s)':>11s} {'speedup(%)':>9s} {'canon_sum(s)':>14s} {'solve_sum(s)':>14s} {'backward_sum(s)':>14s}")
-    for mode_name, wall, speedup, canon_sum, solve_sum, backward_sum in rows:
-        print(f"{mode_name:28s} {wall:11.4f} {speedup:9.3f}% {canon_sum:14.4f} {solve_sum:14.4f} {backward_sum:14.4f}")
+    print(f"{'mode':28s} {'wall(s)':>11s} {'speedup(%)':>9s} {'canon_time(s)':>14s} {'solve_time(s)':>14s} {'backward_time(s)':>14s}")
+    for mode_name, wall, speedup, canon_time, solve_time, backward_time in rows:
+        print(f"{mode_name:28s} {wall:11.4f} {speedup:9.3f}% {canon_time:14.4f} {solve_time:14.4f} {backward_time:14.4f}")
     if len(rows) == 0:
         print("[SKIP] No successful ValueFuncLayer runs for this solver/backend setup.")
         return
@@ -479,7 +477,6 @@ def main():
     parser.add_argument("--solver", type=str, default="OSQP", help="Solver name passed to ValueFuncLayer forward.")
     parser.add_argument("--samples", type=int, default=32, help="Number of dataset samples.")
     parser.add_argument("--batch-size", type=int, default=32, help="Mini-batch size.")
-    parser.add_argument("--epochs", type=int, default=1, help="Number of perturbed-stream epochs.")
     parser.add_argument("--n-cores", type=int, default=1, help="n_cores for ValueFuncLayer forward.")
     parser.add_argument("--size", type=str, default="small", help="Size of the problem.")
     parser.add_argument(
@@ -520,4 +517,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
