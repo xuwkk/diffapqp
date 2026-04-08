@@ -9,36 +9,26 @@ with respect to the parameters
 
 import torch
 import numpy as np
-from ..utils import get_default_solver_args, return_standard_form_in_cvxpy
+from ..utils import (
+    _flattened_size,
+    flatten_fortran_numpy_sample,
+    get_default_solver_args,
+    return_standard_form_in_cvxpy,
+    unflatten_fortran_torch_batch,
+)
 import cvxpy as cp
 from copy import deepcopy
 import os
 import warnings
 import time
-from scipy.sparse import bmat, diags
-from scipy.sparse.linalg import lsqr, minres, spsolve
 from threadpoolctl import threadpool_limits
 from multiprocessing.pool import ThreadPool
 import multiprocessing as mp
-
-
-def _flattened_size(shape):
-    if len(shape) == 0:
-        return 1
-    return int(np.prod(shape))
-
-
-def _flatten_param_sample(value):
-    arr = np.asarray(value)
-    if arr.ndim == 0:
-        return np.array([arr.item()])
-    if arr.ndim == 1:
-        return arr
-    return arr.reshape(-1, order="F")
+from .solve_result import PreparedSolveData, PreparedSolveTask, SampleSolveResult
 
 
 def _init_worker_backward(prob_data):
-    """Broadcast large, read-only data once per worker."""
+    """Broadcast read-only canonical problem data once per backward worker."""
     global _GLOBAL_PROB_DATA
     _GLOBAL_PROB_DATA = prob_data
 
@@ -74,21 +64,29 @@ class ValueFuncLayer(torch.nn.Module):
             
         self._canonicalize(problem)
         
-        # Prepare the forward/backward parallel pool
+        # Forward solves are threaded because the solver calls release most of
+        # the GIL. Backward adjoint work uses processes and receives prob_data
+        # once through the initializer to avoid repeatedly pickling large sparse
+        # matrices.
         if max_n_cores == -1:
             max_n_cores = os.cpu_count()
         if max_n_cores > 1:
             ctx_mp = mp.get_context("fork")  # or "spawn" for better safety on Windows
             self.forward_pool = ThreadPool(processes=max_n_cores)
+            # Not in use for ValueFuncLayer
             self.backward_pool = ctx_mp.Pool(
-                processes=max_n_cores, # ! This needs to be modified
+                processes=max_n_cores,
                 initializer=_init_worker_backward,
-                initargs=(self.prob_data,)  # Broadcast once per process
+                initargs=(self.prob_data,)
             )
         else:
             self.forward_pool = None
             self.backward_pool = None
         
+        self.max_n_cores = max_n_cores
+        
+        # Expensive CVXPY/solver objects are cached by batch slot in
+        # self.cvxpy_prob_list; cheap warm-start vectors are cached by sample id.
         self.solution_cache_dict = {}
         self.cvxpy_prob_list = None
             
@@ -101,13 +99,15 @@ class ValueFuncLayer(torch.nn.Module):
         s.t. Ax == b + sum B_i y_i
              Gx <= h + sum H_i z_i
         """
-        # Store original variable and parameter dimensions
+        # Store original shapes so public outputs/gradients can be reshaped back
+        # after CVXPY canonicalizes everything into flat vectors.
         self.ori_var_shape_dict = {var.name(): tuple(var.shape) for var in problem.variables()}
         self.ori_var_size_dict = {var.name(): _flattened_size(var.shape) for var in problem.variables()}
         self.ori_param_shape_dict = {param.name(): tuple(param.shape) for param in problem.parameters()}
         self.ori_param_size_dict = {param.name(): _flattened_size(param.shape) for param in problem.parameters()}
 
-        # Convert to standard form and store the problem data
+        # Convert once to affine-parametric QP standard form:
+        # Q affects the objective (linear cost), B equality RHS, and H inequality RHS.
         self.prob, self.standard_var_size_dict, self.prob_data = return_standard_form_in_cvxpy(problem, sparse=True)
         self.n_eq_standard = self.prob_data["A"].shape[0]
         self.n_ineq_standard = self.prob_data["G"].shape[0]
@@ -121,7 +121,8 @@ class ValueFuncLayer(torch.nn.Module):
         batch_size = None
         
         for key in self.ori_param_size_dict.keys():
-            # append the parameter using the problem sequence
+            # Preserve CVXPY's original parameter order; autograd gradients must
+            # be returned in this same order.
             if key not in param_dict:
                 raise ValueError(f"Missing parameter '{key}' in input param_dict.")
             if not isinstance(param_dict[key], torch.Tensor):
@@ -136,20 +137,20 @@ class ValueFuncLayer(torch.nn.Module):
             elif tensor_np.shape[0] != batch_size:
                 raise ValueError(f"Inconsistent batch size for parameter '{key}'.")
 
-            # Convert to standardized parameter vectors expected by self.prob.param_dict.
+            # Standard-form CVXPY parameters are flat vectors. Matrix-shaped
+            # parameters use CVXPY's column-major vectorization convention.
             if tensor_np.ndim == 1:
                 # Supports scalar parameters passed as shape (batch,).
                 tensor_np = tensor_np.reshape(batch_size, 1)
             elif tensor_np.ndim > 2:
                 tensor_np = np.stack(
-                    [_flatten_param_sample(tensor_np[i]) for i in range(batch_size)],
+                    [flatten_fortran_numpy_sample(tensor_np[i]) for i in range(batch_size)],
                     axis=0,
                 )
             param_dict_numpy[key] = tensor_np
 
         return param_dict_numpy, param_list_tensor, batch_size
     
-    # TODO: check
     @staticmethod
     def _ensure_solver_options_in_inverse_data(inverse_data, solver_args: dict) -> None:
         """Fill missing `solver_options` fields expected by some cvxpy solver inversions."""
@@ -170,8 +171,17 @@ class ValueFuncLayer(torch.nn.Module):
         update: bool,
         solver: str,
         warm_start_solution_dict: dict,
-    ) -> tuple:
-        """Prepare (data, chain, inverse_data) for one sample."""
+    ) -> PreparedSolveData:
+        """Assign one sample's parameters and create CVXPY solver data.
+        
+        Args:
+            cvxpy_prob: CVXPY problem in standard form returned by return_standard_form_in_cvxpy
+            param_dict: Dictionary of parameters returned by _prepare_forward_data
+            warm_start: Whether to use warm start
+            update: Whether to update the problem
+            solver: The solver to use
+            warm_start_solution_dict: Dictionary of warm start solution
+        """
         for key, value in param_dict.items():
             cvxpy_prob.param_dict[key].value = value
         warm_start_solution_dict = {} if warm_start_solution_dict is None else warm_start_solution_dict
@@ -180,39 +190,43 @@ class ValueFuncLayer(torch.nn.Module):
 
         if solver.upper() in ValueFuncLayer._modified_solver_list:
             cache_ready = getattr(cvxpy_prob, "_lapso_update_cache_ready", False)
+            # The first solve must build the solver workspace. Later solves may
+            # use the custom update path exposed by the modified CVXPY fork.
             data["update"] = bool(update and cache_ready)
             effective_warm_start = warm_start and len(warm_start_solution_dict) > 0
             data["warm_start"] = effective_warm_start
             if effective_warm_start:
                 data["warm_start_solution_dict"] = warm_start_solution_dict
 
-        return (
-            cvxpy_prob,
-            data,
-            chain,
-            inverse_data,
+        return PreparedSolveData(
+            cvxpy_prob=cvxpy_prob,
+            data=data,
+            chain=chain,
+            inverse_data=inverse_data,
         )
 
     @staticmethod
-    def _solve_prepared_single_sample(args: tuple) -> tuple:
-        """Solve one sample from already-prepared (data, chain, inverse_data)."""
-        (
-            cvxpy_prob,
-            data,
-            chain,
-            inverse_data,
-            solver,
-            warm_start,
-            verbose,
-            solver_args,
-        ) = args
+    def _solve_prepared_single_sample(task: PreparedSolveTask) -> SampleSolveResult:
+        """Solve one sample from already-prepared CVXPY data."""
+        cvxpy_prob = task.prepared.cvxpy_prob
+        data = task.prepared.data
+        chain = task.prepared.chain
+        inverse_data = task.prepared.inverse_data
+        solver = task.solver
+        warm_start = task.warm_start
+        verbose = task.verbose
+        solver_args = task.solver_args
 
         worker_start_time = time.time()
 
+        # This wraps CVXPY's solver interface, including Python/binding overhead
+        # around the solver's own internal timer.
         solve_via_data_start_time = time.time()
         soln = chain.solve_via_data(
             problem=cvxpy_prob,
             data=data,
+            # For non-modified solvers, warm_start here is the only handle
+            # For modified solvers, warm_start here is ignored
             warm_start=warm_start,
             verbose=verbose,
             solver_opts=solver_args,
@@ -221,11 +235,14 @@ class ValueFuncLayer(torch.nn.Module):
 
         ValueFuncLayer._ensure_solver_options_in_inverse_data(inverse_data, solver_args)
 
+        # Unpack primal/dual values back into the standardized CVXPY problem.
         unpack_start_time = time.time()
         cvxpy_prob.unpack_results(soln, chain, inverse_data)
         unpack_time = time.time() - unpack_start_time
 
         if solver.upper() in ValueFuncLayer._modified_solver_list:
+            # Mark that this batch slot now has a solver workspace eligible for
+            # a future custom update call.
             cvxpy_prob._lapso_update_cache_ready = True
 
         if cvxpy_prob.status == "optimal_inaccurate":
@@ -241,13 +258,13 @@ class ValueFuncLayer(torch.nn.Module):
             # PROXQP reports run_time in microseconds, unlike OSQP/QPALM.
             solver_internal_run_time = solver_internal_run_time / 1e6
 
-        return (
-            cvxpy_prob.variables()[0].value,
-            cvxpy_prob.constraints[0].dual_value,
-            cvxpy_prob.constraints[1].dual_value,
-            cvxpy_prob.value,
-            soln,
-            {
+        return SampleSolveResult(
+            primal=cvxpy_prob.variables()[0].value,
+            dual_eq=cvxpy_prob.constraints[0].dual_value,
+            dual_ineq=cvxpy_prob.constraints[1].dual_value,
+            value=cvxpy_prob.value,
+            raw_solution=soln,
+            timing={
                 "worker_total_time": worker_total_time,
                 "solve_via_data_time": solve_via_data_time,
                 "unpack_time": unpack_time,
@@ -256,12 +273,12 @@ class ValueFuncLayer(torch.nn.Module):
         )
     
     @staticmethod
-    def _solve_parallel(cvxpy_prob_list: list, # list of standardized cvxpy problems
-                        param_dict_list: list, # list of parameter dictionaries of each sample
+    def _solve_parallel(cvxpy_prob_list: list, # standardized CVXPY problems, one per batch slot
+                        param_dict_list: list, # one parameter dictionary per sample
                         warm_start: bool = True, 
                         update: bool = False,
                         solver: str = "OSQP", 
-                        verbose: bool = False, # ? verbose is not part of solver_args
+                        verbose: bool = False,
                         solver_args: dict = None,
                         warm_start_solution_dict_list: list = None,
                         pool = None, # thread pool for parallel solving
@@ -272,10 +289,10 @@ class ValueFuncLayer(torch.nn.Module):
 
         warm_list = warm_start_solution_dict_list if warm_start_solution_dict_list is not None else [{} for _ in range(batch_size)]
         
-        
         start_time = time.time()
 
-        # Phase 1 (serial): prepare problem data for each sample.
+        # Phase 1 (serial): stuff problem data for each sample. This remains
+        # serial because CVXPY problem-data generation mutates problem objects.
         prepared_list = []
         for i in range(batch_size):
             prepared = ValueFuncLayer._prepare_single_sample(
@@ -287,36 +304,40 @@ class ValueFuncLayer(torch.nn.Module):
                 warm_start_solution_dict=warm_list[i],
             )
             prepared_list.append(
-                (
-                    prepared[0],
-                    prepared[1],
-                    prepared[2],
-                    prepared[3],
-                    solver,
-                    warm_start,
-                    verbose,
-                    solver_args,
+                PreparedSolveTask(
+                    prepared=prepared,
+                    solver=solver,
+                    warm_start=warm_start,
+                    verbose=verbose,
+                    solver_args=solver_args,
                 )
             )
         
         canon_time = time.time() - start_time
         
         start_time = time.time()
-        # Phase 2 (parallel): solve via prepared data.
+        # Phase 2 (parallel): solve using the already-prepared data. Limit
+        # nested BLAS/OpenMP threads so outer sample parallelism does not
+        # oversubscribe the machine.
         if pool is None:
+            # serial solving
             results = [ValueFuncLayer._solve_prepared_single_sample(args) for args in prepared_list]
         else:
             with threadpool_limits(limits=1):
+                # parallel solving
+                # threadpool_limits is used to limit the nested BLAS/OpenMP threads 
+                # so outer sample parallelism does not oversubscribe the machine.
                 results = pool.map(ValueFuncLayer._solve_prepared_single_sample, prepared_list)
         
         solve_time = time.time() - start_time
         
-        return results, canon_time, solve_time # list of tuples of single-forward pass results
+        return results, canon_time, solve_time
     
     def _summarize_results(self, results: list, canon_time: float, solve_time: float):
         
-        # results: list of tuples of single_forward pass results, see _solve_single_sample
-        
+        # Each result is a SampleSolveResult from _solve_prepared_single_sample.
+        # timing includes worker total time, solve_via_data_time, unpack_time, solver_internal_run_time
+        # of each sample
         batch_size = len(results)
         total_x_dim = sum(self.ori_var_size_dict.values())
         
@@ -332,14 +353,12 @@ class ValueFuncLayer(torch.nn.Module):
         }
         
         for i, result in enumerate(results):
-            # 0: x, 1: dual_eq, 2: dual_ineq, 3: optimal value, 
-            # 4: internal soln, 
-            x_batch[i] = result[0]
-            dual_eq_batch[i] = result[1]
-            dual_ineq_batch[i] = result[2] # (n_ineq, batch_size)
-            optimal_value_batch.append(result[3])
-            internal_soln_batch.append(result[4])
-            sample_time_batch.append(result[5])
+            x_batch[i] = result.primal
+            dual_eq_batch[i] = result.dual_eq
+            dual_ineq_batch[i] = result.dual_ineq
+            optimal_value_batch.append(result.value)
+            internal_soln_batch.append(result.raw_solution)
+            sample_time_batch.append(result.timing)
 
         time_batch["sample_times"] = sample_time_batch
         
@@ -351,7 +370,6 @@ class ValueFuncLayer(torch.nn.Module):
                 warm_start: bool = True,
                 update: bool = False,
                 solver: str = "OSQP",
-                n_cores: int = 1,
                 verbose: bool = False,
                 solver_args: dict = {}
                 ):
@@ -365,7 +383,6 @@ class ValueFuncLayer(torch.nn.Module):
             warm_start (bool): Whether to use warm start.
             update (bool): Whether to update the problem.
             solver (str): The solver to use, default is "OSQP".
-            n_cores (int): Number of cores to use; if -1, use all cores; 1 for serial processing, default is 1.
             verbose (bool): Whether to print the solver information.
             solver_args (dict): Additional arguments passed to the solver.
 
@@ -373,58 +390,39 @@ class ValueFuncLayer(torch.nn.Module):
             dict: Primal variables for the original problem.
         """
         
-        # param_dict_numpy: {"param_name": param_value_tensor (batch_size, param_size)}
-        # param_list_tensor: [param_value_tensor (batch_size, param_size)]
+        # param_dict_numpy feeds CVXPY; param_list_tensor preserves the torch
+        # inputs and order needed by the custom autograd function.
         param_dict_numpy, param_list_tensor, batch_size = self._prepare_forward_data(param_dict)
         
-        # Set up solver arguments
         solver = solver.upper()
         solver_args = {**get_default_solver_args(solver), **solver_args} # call the default and overwrite
         
         solution_cache_list = None
         
-        # At the first forward pass, the solver for solving the first batch is cached
-        
-        # For SCS, OSQP, QPALM, PROXQP, it currently supports a better control of warm start and update.
-        # When update = True, the cached solver factorization is reused for efficiency.
-        # However, maintaining a separate solver cache for each sample is costly, 
-        # so only the solver for the first batch is cached.
-        # This is true as the update means to reuse the matrix factotrization, etc and 
-        # all samples have the same problem structure.
-        # When warm_start = True, the solution from the previous iteration for the SAME sample (same index) is used.
-        
-        # For other solvers, the seperate update trigger is not supported and the warm_start will be used for both 
-        # previous functions of warm_start and update.
-        # if warm_start = True, it will start from the cached solver
-        # but no explicit warm_start is provided. So the solver from the whatever previously cached results.
-        
-        # Cache the solver for the first batch
-        # for both self-implemented cvxpy and original cvxpy
+        # Maintain a bounded expensive cache: one standardized CVXPY problem per
+        # batch slot, not one per dataset sample. Warm-start vectors below are
+        # cached per sample id and are much cheaper.
         if self.cvxpy_prob_list is None:
             self.cvxpy_prob_list = [deepcopy(self.prob) for _ in range(batch_size)]
-            
+
         cvxpy_prob_list = self.cvxpy_prob_list[:batch_size] # in case smaller batch size after first run
 
         if warm_start and solver.upper() in self._modified_solver_list:
-            # warm start the solver for the same sample
             assert idx_list is not None, "idx_list must be provided for warm start."
             for idx in idx_list:
-                # Initialization the solution cache dict for the current batch
                 if idx not in self.solution_cache_dict.keys():
+                    # initialize the solution cache for the sample
                     self.solution_cache_dict[idx] = {}
-            
-            # get the solution cache for the current batch
-            # the idx_list must match the sequence of the samples in the current batch
+
+            # idx_list maps the current batch positions to per-sample warm-start
+            # vectors from previous calls. the sequence must be maintained
             solution_cache_list = [self.solution_cache_dict[idx] for idx in idx_list]
-        
-        # [{param_name: param_value_tensor (batch_size, param_size)}]
+
+        # Split batched NumPy parameters into per-sample dictionaries for CVXPY.
         param_dict_list = [
             {k: v[i] for k, v in param_dict_numpy.items()}
             for i in range(batch_size)
         ]
-        if n_cores == -1:
-            n_cores = min(batch_size, os.cpu_count())
-        use_pool = self.forward_pool if n_cores != 1 else None
         results, canon_time, solve_time = ValueFuncLayer._solve_parallel(
             cvxpy_prob_list,
             param_dict_list,
@@ -436,21 +434,16 @@ class ValueFuncLayer(torch.nn.Module):
             warm_start_solution_dict_list=(
                 solution_cache_list if solution_cache_list is not None else [{} for _ in range(batch_size)]
             ),
-            pool=use_pool,
+            pool=self.forward_pool,
         )
-        
-        # results: list of tuples of single_forward pass results, see _solve_single_sample: [(x, y, s, optimal_value, soln, time)]
-        # solution_cache_list: list of solution caches for the current batch
-        # batch_size: batch size
-        # param_list_tensor: [param_value_tensor (batch_size, param_size)]
-        # param_dict_numpy: {"param_name": param_value_tensor (batch_size, param_size)}
         
         return results, solution_cache_list, batch_size, param_list_tensor, param_dict_numpy, canon_time, solve_time
     
     def _update_solution_cache(self, solver, batch_size, idx_list, internal_soln_batch):
         for i in range(batch_size):
             idx = idx_list[i]
-            # store the internal solution for the canonical form problem
+            # Store solver-native iterates for explicit warm starts in the
+            # modified CVXPY solver interfaces.
             if solver.upper() == "SCS":
                 self.solution_cache_dict[idx] = {
                     "x": internal_soln_batch[i]["x"],
@@ -482,7 +475,6 @@ class ValueFuncLayer(torch.nn.Module):
                 warm_start: bool = False,
                 update: bool = False,
                 solver: str = "OSQP",
-                n_cores: int = 1,
                 verbose: bool = False,
                 solver_args: dict = {}
                 ):
@@ -494,7 +486,6 @@ class ValueFuncLayer(torch.nn.Module):
                                                             warm_start, 
                                                             update, 
                                                             solver, 
-                                                            n_cores, 
                                                             verbose, 
                                                             solver_args
                                                             )
@@ -505,7 +496,7 @@ class ValueFuncLayer(torch.nn.Module):
         if warm_start and solver.upper() in self._modified_solver_list:
             self._update_solution_cache(solver, batch_size, idx_list, internal_soln_batch)
         
-        autograd_fn = _apQPLayerFn(
+        autograd_fn = _ValueFunctionAutogradFn(
             dual_eq_batch=dual_eq_batch,
             dual_ineq_batch=dual_ineq_batch,
             optimal_value_batch=optimal_value_batch,
@@ -518,22 +509,13 @@ class ValueFuncLayer(torch.nn.Module):
         )
         optimal_value_batch = autograd_fn(*param_list_tensor)
         
-        # recover the primal variable for the original problem
+        # Recover primal variables in their original CVXPY shapes for inspection.
         primal_dict = {}
         dim = 0
         for key, size in self.ori_var_size_dict.items():
             shape = self.ori_var_shape_dict[key]
             x_slice = x_batch[:, dim:dim+size]
-            if len(shape) == 0:
-                primal_dict[key] = torch.tensor(x_slice[:, 0])
-            elif len(shape) == 1:
-                primal_dict[key] = torch.tensor(x_slice)
-            else:
-                x_reshaped = np.stack(
-                    [x_slice[i].reshape(shape, order="F") for i in range(x_slice.shape[0])],
-                    axis=0,
-                )
-                primal_dict[key] = torch.tensor(x_reshaped)
+            primal_dict[key] = unflatten_fortran_torch_batch(torch.tensor(x_slice), shape)
             dim += size
         
         dual_eq_batch = torch.tensor(dual_eq_batch)
@@ -541,9 +523,9 @@ class ValueFuncLayer(torch.nn.Module):
         
         return optimal_value_batch, primal_dict, dual_eq_batch, dual_ineq_batch, internal_soln_batch, time_batch
 
-def _apQPLayerFn(dual_eq_batch, dual_ineq_batch, optimal_value_batch, optimal_primal_batch,
-                 H_dict, B_dict, Q_dict, ori_param_size_dict, ori_param_shape_dict):
-    """Define the autograd function for the ValueFuncLayer.
+def _ValueFunctionAutogradFn(dual_eq_batch, dual_ineq_batch, optimal_value_batch, optimal_primal_batch,
+                             H_dict, B_dict, Q_dict, ori_param_size_dict, ori_param_shape_dict):
+    """Define the value-function autograd wrapper.
     
     Args:
         dual_eq_batch: Batch of dual variables for equality constraints of the canonical form problem
@@ -558,10 +540,10 @@ def _apQPLayerFn(dual_eq_batch, dual_ineq_batch, optimal_value_batch, optimal_pr
     Returns:
         PyTorch autograd function for computing gradients
     """
-    class _apQPLayerFnFn(torch.autograd.Function):
+    class _ValueFunctionAutogradFnFn(torch.autograd.Function):
         @staticmethod
         def forward(ctx, *param_list):
-            """Forward pass - stores values needed for backward pass.
+            """Return precomputed optimal values while storing data for backward.
             
             Args:
                 param_list: List of parameter tensors (dummy inputs since forward pass 
@@ -570,7 +552,7 @@ def _apQPLayerFn(dual_eq_batch, dual_ineq_batch, optimal_value_batch, optimal_pr
             Returns:
                 Tensor of optimal objective values
             """
-            # Save values needed for backward pass
+            # Save the optimal primal/dual solution and parameter-affine data.
             ctx.H_dict = H_dict
             ctx.B_dict = B_dict
             ctx.Q_dict = Q_dict
@@ -583,7 +565,7 @@ def _apQPLayerFn(dual_eq_batch, dual_ineq_batch, optimal_value_batch, optimal_pr
         
         @staticmethod
         def backward(ctx, *grad_output):
-            """Backward pass - computes parameter gradients.
+            """Compute value-function gradients by the envelope theorem.
             
             Args:
                 grad_output: Gradient of loss (after this layer) with respect to outputs
@@ -600,7 +582,9 @@ def _apQPLayerFn(dual_eq_batch, dual_ineq_batch, optimal_value_batch, optimal_pr
             ori_param_size_dict = ctx.ori_param_size_dict
             ori_param_shape_dict = ctx.ori_param_shape_dict
             
-            # Compute gradients for each parameter
+            # For standard form, dV/dtheta_i =
+            #   -lambda^T H_i - nu^T B_i + x*^T Q_i.
+            # Scale by upstream grad_output for general scalar losses of V.
             grad_list = []
             for param_name, param_size in ori_param_size_dict.items():
                 grad_flat = torch.einsum(
@@ -633,4 +617,4 @@ def _apQPLayerFn(dual_eq_batch, dual_ineq_batch, optimal_value_batch, optimal_pr
             
             return tuple(grad_list)
 
-    return _apQPLayerFnFn.apply
+    return _ValueFunctionAutogradFnFn.apply

@@ -76,23 +76,100 @@ python tutorial/warmstart_update_benchmark.py --solver all --compare-cvxpylayers
 
 ## ValueFuncLayer Multi-Batch Benchmark
 
-Benchmark only `lapso.value_layer.ValueFuncLayer` in a streaming multi-batch setting.
+Benchmark `lapso.diffapqp.value_layer.ValueFuncLayer` in a streaming multi-batch
+setting. This differentiates the optimal value `V(theta)`.
+
 This includes:
 - cold start
 - warm-start only
 - update only
 - warm-start + update
-- warm-start with shuffled sample IDs (cache mismatch ablation)
 
 ```bash
-python tutorial/valuefunc_benchmark.py --solver OSQP --samples 256 --batch-size 32 --epochs 3
+python tutorial/valuefunc_benchmark.py --solver OSQP --samples 256 --batch-size 32 --n-cores 8 --size small
 ```
+
+Common options:
+
+```bash
+python tutorial/valuefunc_benchmark.py --solver OSQP --samples 20 --batch-size 20 --n-cores 10 --size large --matrix-format dense --problem-type qp --noise 0.1
+python tutorial/valuefunc_benchmark.py --solver SCS --samples 20 --batch-size 20 --n-cores 10 --size large --matrix-format dense --problem-type qp --noise 0.1
+python tutorial/valuefunc_benchmark.py --solver CLARABEL --samples 20 --batch-size 20 --n-cores 10 --size medium --matrix-format dense --problem-type qp --noise 0.1
+```
+
+The speedup column is based on `forward_time(s)`, so it focuses on solver and
+canonicalization speed rather than the very small value-function backward pass.
+The table still reports `wall(s)`, `canon_time(s)`, `solve_time(s)`, and
+`backward_time(s)` for context.
 
 When `--solver SCS` or `--solver CLARABEL` is used, the benchmark also compares
-`ValueFuncLayer` results against `cvxpylayers` using the same solver arguments.
+`ValueFuncLayer` against `cvxpylayers` using the same solver arguments. The
+comparison reports the value difference plus cosine similarity for gradients
+with respect to `q`, `h`, and `b`.
 
 ```bash
-python tutorial/valuefunc_benchmark.py --solver SCS --samples 128 --batch-size 32 --epochs 2
-python tutorial/valuefunc_benchmark.py --solver CLARABEL --samples 128 --batch-size 32 --epochs 2
+python tutorial/valuefunc_benchmark.py --solver SCS --samples 32 --batch-size 32 --size small
+python tutorial/valuefunc_benchmark.py --solver CLARABEL --samples 32 --batch-size 32 --size small
 ```
 
+## Layer Solution-Map Multi-Batch Benchmark
+
+Benchmark `lapso.diffapqp.layer.Layer` in the same streaming multi-batch setting,
+but differentiate a downstream solution-map loss `sum(x*)` instead of the optimal
+value function.
+
+```bash
+python tutorial/layer_benchmark.py --solver OSQP --samples 32 --batch-size 32 --n-cores 8 --size small
+```
+
+The benchmark uses the same warm/update modes as `valuefunc_benchmark.py`, but
+its backward pass solves an adjoint KKT system for the solution-map loss. The
+speedup column is also based on `forward_time(s)` for consistency with the
+value-function benchmark; check `backward_time(s)` separately to understand the
+adjoint cost.
+
+Use the reduced active-set KKT adjoint system:
+
+```bash
+python tutorial/layer_benchmark.py --solver OSQP --samples 32 --batch-size 32 --size small --reduced-kkt
+```
+
+You can also choose the adjoint linear solve mode explicitly:
+
+```bash
+python tutorial/layer_benchmark.py --solver OSQP --samples 32 --batch-size 32 --size small --reduced-kkt --adjoint-mode minres
+```
+
+Adjoint mode notes:
+- `--adjoint-mode auto` uses the `Layer` default.
+- Full KKT defaults to `spsolve`, which is usually more accurate for the
+  nonsymmetric complementarity KKT system.
+- Reduced KKT defaults to `minres`, which matches the symmetric active-set QP
+  system.
+- `lsqr` is available as an iterative fallback, but it may converge slowly on
+  poorly scaled full KKT systems.
+
+When `--solver SCS` or `--solver CLARABEL` is used with a full-batch run, the
+benchmark also compares the solution target `x` and solution-map gradients
+against `cvxpylayers`. The comparison reports the `x` difference plus cosine
+similarity for gradients with respect to `q`, `h`, and `b`.
+
+```bash
+python tutorial/layer_benchmark.py --solver SCS --samples 32 --batch-size 32 --size small
+python tutorial/layer_benchmark.py --solver CLARABEL --samples 32 --batch-size 32 --size small
+```
+
+## Shared Benchmark Helpers
+
+The two benchmark scripts share common problem generation, dataset generation,
+timing summaries, CLI options, and compact `cvxpylayers` comparison formatting
+through:
+
+```text
+tutorial/benchmark_common.py
+```
+
+The benchmark-specific parts remain separate:
+- `valuefunc_benchmark.py` compares the optimal value `V(theta)`.
+- `layer_benchmark.py` compares the solution target `x*(theta)` through the
+  downstream loss `sum(x*)`.

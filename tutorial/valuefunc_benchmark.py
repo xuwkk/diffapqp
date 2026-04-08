@@ -14,16 +14,13 @@ Optional: compare cvxpylayers performance (SCS/CLARABEL).
 from __future__ import annotations
 
 import argparse
-import contextlib
 import pathlib
 import sys
 import time
 
-import cvxpy as cp
 import numpy as np
-import scipy.sparse as sp
 import torch
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -31,109 +28,16 @@ if str(REPO_ROOT) not in sys.path:
 
 from lapso.diffapqp.value_layer import ValueFuncLayer
 from lapso.utils import get_default_solver_args
-
-
-@contextlib.contextmanager
-def _capture_cvxpylayers_solver_kwargs():
-    """Capture kwargs forwarded from cvxpylayers to diffcp backend."""
-    captured = {}
-    try:
-        from cvxpylayers.interfaces import diffcp_if
-    except Exception:
-        yield captured
-        return
-
-    original = diffcp_if.diffcp.solve_and_derivative_batch
-
-    def wrapped(*args, **kwargs):
-        captured.update(kwargs)
-        return original(*args, **kwargs)
-
-    diffcp_if.diffcp.solve_and_derivative_batch = wrapped
-    try:
-        yield captured
-    finally:
-        diffcp_if.diffcp.solve_and_derivative_batch = original
-
-def _random_matrix(rng, rows, cols, matrix_format="dense", density=0.15):
-    if matrix_format == "sparse":
-        return sp.random(rows, cols, density=density, format="csc", random_state=rng, data_rvs=rng.standard_normal)
-    return rng.standard_normal((rows, cols))
-
-
-def build_problem(seed=1, m=300, n=200, p=60, matrix_format="dense", problem_type="qp"):
-    rng = np.random.default_rng(seed)
-    P_dense = None
-    if problem_type == "qp":
-        P_dense = rng.standard_normal((n, n))
-        P_dense = P_dense.T @ P_dense + np.eye(n) * 1e-4
-        P = cp.psd_wrap(P_dense)
-    A = _random_matrix(rng, p, n, matrix_format=matrix_format)  # equality constraints
-    G = _random_matrix(rng, m, n, matrix_format=matrix_format)  # inequality constraints
-
-    q_param = cp.Parameter(n, name="q")
-    h_param = cp.Parameter(m, name="h")
-    b_param = cp.Parameter(p, name="b")
-
-    x = cp.Variable(n)
-    if problem_type == "qp":
-        objective = cp.Minimize(0.5 * cp.quad_form(x, P) + q_param.T @ x)
-    elif problem_type == "lp":
-        objective = cp.Minimize(q_param.T @ x)
-    else:
-        raise ValueError(f"Unsupported problem_type={problem_type}. Choose from ['qp', 'lp'].")
-    prob = cp.Problem(
-        objective,
-        [G @ x <= h_param, A @ x == b_param],
-    )
-    return prob, A, G, P_dense
-
-
-def build_dataset(A, G, n, p, n_samples=256, noise_scale=0.2, seed=7):
-    rng = np.random.default_rng(seed)
-    q_base = rng.standard_normal((n_samples, n))
-    
-    x_ref = rng.standard_normal((n_samples, n))
-    
-    # Construct feasible base parameters from a reference x.
-    b_base = np.asarray((A @ x_ref.T).T)
-    h_base = np.asarray((G @ x_ref.T).T) + 0.5 + 0.2 * np.abs(rng.standard_normal((n_samples, G.shape[0])))
-    
-    # mode 2
-    # q_base = np.random.randn(n)[None, :]
-    # b_base = np.random.randn(p)[None, :]
-    # h_base = (G @ np.random.randn(n))[None, :]
-    
-    # perturb the parameter values for a batch of data
-    q_pert = q_base + noise_scale * rng.standard_normal((n_samples, n))
-    # Keep perturbed inequalities mostly feasible by loosening rhs.
-    h_pert = h_base + noise_scale * np.abs(rng.standard_normal((n_samples, h_base.shape[1])))
-    b_pert = b_base + noise_scale * rng.standard_normal((n_samples, p))
-    return (q_base, h_base, b_base), (q_pert, h_pert, b_pert)
-
-
-def to_param_dict_torch(q, h, b, requires_grad=False):
-    return {
-        "q": torch.tensor(q, dtype=torch.float32, requires_grad=requires_grad),
-        "h": torch.tensor(h, dtype=torch.float32, requires_grad=requires_grad),
-        "b": torch.tensor(b, dtype=torch.float32, requires_grad=requires_grad),
-    }
-
-
-class ParamSampleDataset(Dataset):
-    """Dataset that returns (q, h, b, sample_idx) per sample."""
-
-    def __init__(self, param_dict):
-        self.q = param_dict["q"]
-        self.h = param_dict["h"]
-        self.b = param_dict["b"]
-        self.sample_idx = torch.arange(self.q.shape[0], dtype=torch.long)
-
-    def __len__(self):
-        return self.q.shape[0]
-
-    def __getitem__(self, idx):
-        return self.q[idx], self.h[idx], self.b[idx], self.sample_idx[idx]
+from tutorial.benchmark_common import (
+    ParamSampleDataset,
+    add_common_benchmark_args,
+    apply_problem_size,
+    build_dataset,
+    build_problem,
+    print_sample_timing,
+    run_cvxpylayers_comparison,
+    to_param_dict_torch,
+)
 
 
 def run_stream(
@@ -144,10 +48,8 @@ def run_stream(
     update,
     solver,
     solver_args,
-    n_cores,
     verbose=False,
 ):
-    n_samples = next(iter(param_dict.values())).shape[0]
     dataset = ParamSampleDataset(param_dict)
     data_loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
     all_values = []
@@ -155,10 +57,11 @@ def run_stream(
     h_grads = []
     b_grads = []
     
-    total_wall = 0.0
+    stream_start = time.time()
     total_canon_time = 0.0
     total_solve_time = 0.0
     total_backward_time = 0.0
+    total_forward_time = 0.0
     
     for q_batch, h_batch, b_batch, sample_idx_batch in data_loader:
         batch_sample_idx = sample_idx_batch.detach().cpu().tolist()
@@ -179,38 +82,13 @@ def run_stream(
                 update=update,
                 solver=solver,
                 solver_args=solver_args,
-                n_cores=n_cores,
                 verbose=verbose,
             )
-        
+        total_forward_time += time.time() - t0
         total_canon_time += time_batch["canon_time"]
         total_solve_time += time_batch["solve_time"]
 
-        sample_time_batch = time_batch.get("sample_times", [])
-        if sample_time_batch:
-            worker_total_batch = np.array([t["worker_total_time"] for t in sample_time_batch], dtype=float)
-            solve_via_data_batch = np.array([t["solve_via_data_time"] for t in sample_time_batch], dtype=float)
-            unpack_batch = np.array([t["unpack_time"] for t in sample_time_batch], dtype=float)
-            solver_internal_batch = np.array(
-                [
-                    np.nan if t["solver_internal_run_time"] is None else float(t["solver_internal_run_time"])
-                    for t in sample_time_batch
-                ],
-                dtype=float,
-            )
-            print(
-                "Worker timing summary "
-                f"| total mean/max: {worker_total_batch.mean():.4f}/{worker_total_batch.max():.4f} "
-                f"| solve_via_data mean/max: {solve_via_data_batch.mean():.4f}/{solve_via_data_batch.max():.4f} "
-                f"| unpack mean/max: {unpack_batch.mean():.4f}/{unpack_batch.max():.4f}"
-            )
-            if not np.all(np.isnan(solver_internal_batch)):
-                gap_batch = solve_via_data_batch - solver_internal_batch
-                print(
-                    "Solver-vs-wrapper summary "
-                    f"| internal run mean/max: {np.nanmean(solver_internal_batch):.4f}/{np.nanmax(solver_internal_batch):.4f} "
-                    f"| wrapper gap mean/max: {np.nanmean(gap_batch):.4f}/{np.nanmax(gap_batch):.4f}"
-                )
+        print_sample_timing(time_batch)
         # backward pass
         loss = value_batch.sum()
         
@@ -224,13 +102,14 @@ def run_stream(
         
         all_values.append(value_batch.detach().cpu().numpy())
         
-    total_wall += time.time() - t0
+    total_wall = time.time() - stream_start
 
     return {
         "values": np.concatenate(all_values, axis=0),
         "wall_time": total_wall,
         "canon_time": total_canon_time,
         "solve_time": total_solve_time,
+        "forward_time": total_forward_time,
         "backward_time": total_backward_time,
         "q_grads": np.concatenate(q_grads, axis=0),
         "h_grads": np.concatenate(h_grads, axis=0),
@@ -295,7 +174,6 @@ def run_value_layer_benchmark(args):
 
     rows = []
     baseline_values = None
-    baseline_time = None
 
     for mode_name, warm, update in modes:
         print("-" * 60)
@@ -313,7 +191,6 @@ def run_value_layer_benchmark(args):
             update=update,
             solver=solver_name,
             solver_args=shared_solver_args,
-            n_cores=args.n_cores,
             verbose=False,
         )
         
@@ -327,7 +204,6 @@ def run_value_layer_benchmark(args):
             update=update,
             solver=solver_name,
             solver_args=shared_solver_args,
-            n_cores=args.n_cores,
             verbose=args.verbose,
         )
 
@@ -338,10 +214,7 @@ def run_value_layer_benchmark(args):
         if baseline_values is None:
             # compare each mode with the cold start baseline
             baseline_values = vals.copy()
-            baseline_time = result["wall_time"]
-            baseline_canon_time = result["canon_time"]
-            baseline_solve_time = result["solve_time"]
-            baseline_backward_time = result["backward_time"]
+            baseline_forward_time = result["forward_time"]
             baseline_q_grads = q_grads.copy()
             baseline_h_grads = h_grads.copy()
             baseline_b_grads = b_grads.copy()
@@ -357,21 +230,22 @@ def run_value_layer_benchmark(args):
                     f"(rel_err q={rel_q:.3e}, h={rel_h:.3e}, b={rel_b:.3e})"
                 )
 
-        speedup = (1 - result["wall_time"] / baseline_time) * 100 if baseline_time > 0 else 0.0
+        speedup = (1 - result["forward_time"] / baseline_forward_time) * 100 if baseline_forward_time > 0 else 0.0
         rows.append(
             (
                 mode_name,
                 result["wall_time"],
                 speedup,
+                result["forward_time"],
                 result["canon_time"],
                 result["solve_time"],
                 result["backward_time"],
             )
         )
 
-    print(f"{'mode':28s} {'wall(s)':>11s} {'speedup(%)':>9s} {'canon_time(s)':>14s} {'solve_time(s)':>14s} {'backward_time(s)':>14s}")
-    for mode_name, wall, speedup, canon_time, solve_time, backward_time in rows:
-        print(f"{mode_name:28s} {wall:11.4f} {speedup:9.3f}% {canon_time:14.4f} {solve_time:14.4f} {backward_time:14.4f}")
+    print(f"{'mode':28s} {'wall(s)':>11s} {'speedup(%)':>9s} {'forward_time(s)':>14s} {'canon_time(s)':>14s} {'solve_time(s)':>14s} {'backward_time(s)':>14s}")
+    for mode_name, wall, speedup, forward_time, canon_time, solve_time, backward_time in rows:
+        print(f"{mode_name:28s} {wall:11.4f} {speedup:9.3f}% {forward_time:14.4f} {canon_time:14.4f} {solve_time:14.4f} {backward_time:14.4f}")
     if len(rows) == 0:
         print("[SKIP] No successful ValueFuncLayer runs for this solver/backend setup.")
         return
@@ -379,135 +253,40 @@ def run_value_layer_benchmark(args):
     # Compare ValueFuncLayer outputs against cvxpylayers for solvers that cvxpylayers supports.
     # Solve the perturbed data by cvxpylayers and compare the results with ValueFuncLayer.
     if cvxpylayers_trigger:
-        print("\n" + "=" * 95)
-        print(f"cvxpylayers comparison | solver={solver_name}")
-        print("=" * 95)
-        try:
-            from cvxpylayers.torch import CvxpyLayer
-        except Exception:
-            print("[SKIP] cvxpylayers is not installed.")
-            return
-        
         assert args.batch_size == args.samples, "The batch size must be equal to the number of samples."
-        
-        # construct cvxpylayers
-        q_param = prob.param_dict["q"]
-        h_param = prob.param_dict["h"]
-        b_param = prob.param_dict["b"]
-        x_var = prob.variables()[0]
-        cxl = CvxpyLayer(prob, parameters=[q_param, h_param, b_param], variables=[x_var])
-        cxl_solver_args = {"solve_method": solver_name, "verbose": args.verbose, **shared_solver_args}
 
-        # Use a consistent dtype for cvxpylayers forward/backward checks.
-        q_cxl = pert_data["q"].detach().clone().to(dtype=torch.float64).requires_grad_(True)
-        h_cxl = pert_data["h"].detach().clone().to(dtype=torch.float64).requires_grad_(True)
-        b_cxl = pert_data["b"].detach().clone().to(dtype=torch.float64).requires_grad_(True)
+        def make_value_target_and_loss(x_sol, q_cxl, h_cxl, b_cxl):
+            if args.problem_type == "qp":
+                target = 0.5 * torch.einsum(
+                    "bi,ij,bj->b",
+                    x_sol,
+                    torch.tensor(P_dense, dtype=x_sol.dtype, device=x_sol.device),
+                    x_sol,
+                ) + torch.einsum("bi,bi->b", q_cxl, x_sol)
+            else:
+                target = torch.einsum("bi,bi->b", q_cxl, x_sol)
+            return target, target.sum()
 
-        t0 = time.time()
-        with _capture_cvxpylayers_solver_kwargs() as forwarded_kwargs:
-            x_sol, = cxl(q_cxl, h_cxl, b_cxl, solver_args=cxl_solver_args)
-        
-        
-        if args.problem_type == "qp":
-            v_cxl = 0.5 * torch.einsum(
-                "bi,ij,bj->b",
-                x_sol,
-                torch.tensor(P_dense, dtype=x_sol.dtype, device=x_sol.device),
-                x_sol,
-            ) + torch.einsum("bi,bi->b", q_cxl, x_sol)
-        else:
-            v_cxl = torch.einsum("bi,bi->b", q_cxl, x_sol)
-        v_loss = v_cxl.sum()
-        t_cxl = time.time() - t0
-        t_1 = time.time()
-        v_loss.backward()
-        q_grad_cxl = q_cxl.grad.detach().cpu().numpy()
-        h_grad_cxl = h_cxl.grad.detach().cpu().numpy()
-        b_grad_cxl = b_cxl.grad.detach().cpu().numpy()
-        t_cxl_backward = time.time() - t_1
-        
-        print(f"{'backend':24s} {'time(s)':>12s}")
-        print(f"{'cvxpylayers':24s} {t_cxl:12.6f}")
-        print(f"cvxpylayers solver_args (input): {cxl_solver_args}")
-        if len(forwarded_kwargs) > 0:
-            print(f"cvxpylayers solver kwargs (forwarded to diffcp): {forwarded_kwargs}")
-        else:
-            print("cvxpylayers solver kwargs (forwarded to diffcp): unavailable")
-        print("Objective/value comparison: PASS")
-
-        np.testing.assert_allclose(vals, v_cxl.detach().cpu().numpy(), rtol=1e-3, atol=1e-3)
-
-        # Gradient diagnostic (non-fatal): ValueFuncLayer gradient export can be disabled/zero in benchmark path.
-        q_ref_norm = float(np.linalg.norm(q_grads))
-        h_ref_norm = float(np.linalg.norm(h_grads))
-        b_ref_norm = float(np.linalg.norm(b_grads))
-        if q_ref_norm + h_ref_norm + b_ref_norm < 1e-12:
-            print("Backward gradient comparison: SKIP (ValueFuncLayer benchmark gradients are zero/unavailable).")
-        else:
-            rel_q = float(np.linalg.norm(q_grad_cxl - q_grads) / (1.0 + q_ref_norm))
-            rel_h = float(np.linalg.norm(h_grad_cxl - h_grads) / (1.0 + h_ref_norm))
-            rel_b = float(np.linalg.norm(b_grad_cxl - b_grads) / (1.0 + b_ref_norm))
-            abs_q_max = float(np.max(np.abs(q_grad_cxl - q_grads)))
-            abs_h_max = float(np.max(np.abs(h_grad_cxl - h_grads)))
-            abs_b_max = float(np.max(np.abs(b_grad_cxl - b_grads)))
-            abs_q_mean = float(np.mean(np.abs(q_grad_cxl - q_grads)))
-            abs_h_mean = float(np.mean(np.abs(h_grad_cxl - h_grads)))
-            abs_b_mean = float(np.mean(np.abs(b_grad_cxl - b_grads)))
-            q_dot = float(np.dot(q_grad_cxl.reshape(-1), q_grads.reshape(-1)))
-            h_dot = float(np.dot(h_grad_cxl.reshape(-1), h_grads.reshape(-1)))
-            b_dot = float(np.dot(b_grad_cxl.reshape(-1), b_grads.reshape(-1)))
-            q_cos = q_dot / (float(np.linalg.norm(q_grad_cxl)) * q_ref_norm + 1e-12)
-            h_cos = h_dot / (float(np.linalg.norm(h_grad_cxl)) * h_ref_norm + 1e-12)
-            b_cos = b_dot / (float(np.linalg.norm(b_grad_cxl)) * b_ref_norm + 1e-12)
-            status = "PASS" if (rel_q < 0.10 and rel_h < 0.35 and rel_b < 0.10) else "WARN"
-            print(
-                f"Backward gradient comparison: {status} | "
-                f"rel_err (q={rel_q:.3e}, h={rel_h:.3e}, b={rel_b:.3e}) | "
-                f"abs_max (q={abs_q_max:.3e}, h={abs_h_max:.3e}, b={abs_b_max:.3e}) | "
-                f"abs_mean (q={abs_q_mean:.3e}, h={abs_h_mean:.3e}, b={abs_b_mean:.3e}) | "
-                f"cos_sim (q={q_cos:.6f}, h={h_cos:.6f}, b={b_cos:.6f}) | "
-                f"cvxpylayers_backward_time={t_cxl_backward:.4f}s"
-            )
-
-        print("cvxpylayers comparison: PASS")
+        run_cvxpylayers_comparison(
+            title=f"cvxpylayers comparison | solver={solver_name}",
+            prob=prob,
+            pert_data=pert_data,
+            solver_name=solver_name,
+            shared_solver_args=shared_solver_args,
+            verbose=args.verbose,
+            make_target_and_loss=make_value_target_and_loss,
+            reference_target=vals,
+            reference_grads={"q": q_grads, "h": h_grads, "b": b_grads},
+            target_name="value",
+        )
 
 
 def main():
     parser = argparse.ArgumentParser(description="ValueFuncLayer multi-batch benchmark tutorial.")
-    parser.add_argument("--solver", type=str, default="OSQP", help="Solver name passed to ValueFuncLayer forward.")
-    parser.add_argument("--samples", type=int, default=32, help="Number of dataset samples.")
-    parser.add_argument("--batch-size", type=int, default=32, help="Mini-batch size.")
-    parser.add_argument("--n-cores", type=int, default=1, help="n_cores for ValueFuncLayer forward.")
-    parser.add_argument("--size", type=str, default="small", help="Size of the problem.")
-    parser.add_argument(
-        "--matrix-format",
-        type=str,
-        default="dense",
-        choices=["dense", "sparse"],
-        help="Constraint matrix storage format for A/G.",
-    )
-    parser.add_argument(
-        "--problem-type",
-        type=str,
-        default="qp",
-        choices=["qp", "lp"],
-        help="Optimization problem type to benchmark.",
-    )
-    parser.add_argument("--noise", type=float, default=0.1, help="Perturbation scale.")
-    parser.add_argument("--seed", type=int, default=1, help="Random seed.")
-    parser.add_argument("--verbose", action="store_true", help="Verbose mode.", default=False)
+    add_common_benchmark_args(parser, "Solver name passed to ValueFuncLayer forward.")
     args = parser.parse_args()
     
-    if args.size == "large":
-        args.m, args.n, args.p = 750, 500, 100
-    elif args.size == "medium":
-        args.m, args.n, args.p = 300, 200, 60
-    elif args.size == "small":
-        args.m, args.n, args.p = 100, 80, 20
-    elif args.size == "xsmall":
-        args.m, args.n, args.p = 50, 40, 10
-    else:
-        raise ValueError(f"Invalid size: {args.size}. Choose from {['large', 'medium', 'small', 'xsmall']}")
+    apply_problem_size(args)
     
     if args.noise > 0.2:
         print("Warning: the perturbation noise is too large, the warm-start may not be effective.")

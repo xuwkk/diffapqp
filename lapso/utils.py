@@ -12,6 +12,39 @@ def _flattened_size(shape):
         return 1
     return int(np.prod(shape))
 
+
+def flatten_fortran_numpy_sample(value):
+    """Flatten a single CVXPY-shaped value using CVXPY/Fortran order."""
+    arr = np.asarray(value)
+    if arr.ndim == 0:
+        return np.array([arr.item()])
+    if arr.ndim == 1:
+        return arr
+    return arr.reshape(-1, order="F")
+
+
+def unflatten_fortran_torch_batch(x_flat, shape):
+    """Recover batched flat CVXPY data into its original shape."""
+    if len(shape) == 0:
+        return x_flat[:, 0]
+    if len(shape) == 1:
+        return x_flat
+
+    view_shape = (x_flat.shape[0], *reversed(shape))
+    permute_dims = (0, *range(len(shape), 0, -1))
+    return x_flat.reshape(view_shape).permute(permute_dims)
+
+
+def flatten_fortran_torch_batch(x, shape):
+    """Flatten batched original-shaped data using CVXPY/Fortran order."""
+    if len(shape) == 0:
+        return x.reshape(x.shape[0], 1)
+    if len(shape) == 1:
+        return x.reshape(x.shape[0], -1)
+
+    permute_dims = (0, *range(x.ndim - 1, 0, -1))
+    return x.permute(permute_dims).reshape(x.shape[0], -1)
+
 def return_compiler(prob, canonicalize_solver="OSQP"):
     """
     return the compiler of the problem given by cvxpy
