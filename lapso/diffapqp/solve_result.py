@@ -26,6 +26,7 @@ class PreparedSolveData:
     data: dict
     chain: object
     inverse_data: object
+    prepare_time: float
 
 
 @dataclass
@@ -37,6 +38,8 @@ class PreparedSolveTask:
     warm_start: bool
     verbose: bool
     solver_args: dict
+    n_eq_standard: int
+    n_ineq_standard: int
 
 
 @dataclass
