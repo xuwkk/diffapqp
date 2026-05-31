@@ -343,7 +343,7 @@ class ValueFuncLayer(torch.nn.Module):
             raw_solution=soln,                                   # for whatever returned by the internal solver
             timing={
                 "worker_total_time": worker_total_time,
-                "get_problem_data": prepare_time,
+                "get_problem_data_time": prepare_time,
                 "solve_via_data_time": solve_via_data_time,
                 "unpack_time": unpack_time,
             },
@@ -418,7 +418,7 @@ class ValueFuncLayer(torch.nn.Module):
         
         # Each results is a list of SampleSolveResult from _solve_prepared_single_sample.
         # For each sample's result, timing includes worker total time, 
-        # prepare_time, solve_via_data_time, unpack_time
+        # get_problem_data_time, solve_via_data_time, unpack_time
         # of each sample
         batch_size = len(results)
         total_x_dim = sum(self.ori_var_size_dict.values())

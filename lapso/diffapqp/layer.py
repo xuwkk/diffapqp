@@ -171,9 +171,7 @@ class Layer(ValueFuncLayer):
             reduced_kkt: Whether to use the reduced KKT system, default is False.
             mode: The method to use to solve the adjoint system, default is None.
                 Choose from "lsqr": least squares method, "spsolve": sparse solver, "minres": minimum residual method
-                If mode is None, the default is chosen based on the KKT system:
-                    - reduced KKT is symmetric, so MINRES is the natural iterative default
-                    - full KKT is generally nonsymmetric, so LSQR is the safer default
+                If mode is None, the default is "spsolve".
             mode_args: Dictionary of arguments for the solver for solving adjoint system
         Returns:
             Dictionary of primal variables in their original CVXPY shapes,
@@ -231,17 +229,19 @@ class Layer(ValueFuncLayer):
             self._update_solution_cache(solver, batch_size, idx_list, summary.raw_solutions)
         
         # Stage 3: choose how to solve the backward adjoint system.
-        # If the user leaves `mode=None`, pick a default based on the KKT system:
-        # - reduced KKT is symmetric, so MINRES is the natural iterative default
-        # - full KKT is generally nonsymmetric, so LSQR is the safer default
+        # Default to a direct sparse solve for robust adjoint accuracy on the
+        # square KKT systems used here. Iterative modes remain available for
+        # larger systems where direct factorization is too expensive.
         if mode is None:
-            if reduced_kkt:
-                mode = "minres"
-            else:
-                mode = "lsqr"
+            mode = "spsolve"
+            # Previous iterative default:
+            # if reduced_kkt:
+            #     mode = "minres"
+            # else:
+            #     mode = "lsqr"
         elif mode == "minres" and not reduced_kkt:
             raise ValueError("minres mode is only supported for reduced KKT system.")
-        elif (mode == "lsqr" and reduced_kkt) or (mode == "spsolve" and not reduced_kkt):
+        elif mode == "lsqr" and reduced_kkt:
             warnings.warn("For the reduced KKT system, minres is usually preferred.")
         
         # Stage 4: wrap the already-computed primal solution in a custom
@@ -539,7 +539,12 @@ def _compute_adjoint(args: tuple) -> dict:
     if mode == "lsqr":
         # LSQR can be slow or inaccurate on poorly scaled full KKT systems;
         # use it as an iterative fallback when direct solves are too costly.
-        lsqr_args = {}
+        lsqr_args = {
+            "atol": 1e-6,
+            "btol": 1e-6,
+            "iter_lim": 20000,
+            "show": False,
+        }
         lsqr_args.update(mode_args)
         adjoint = lsqr(K.tocsc(), g_, **lsqr_args)[0]
     elif mode == "spsolve":
@@ -547,7 +552,9 @@ def _compute_adjoint(args: tuple) -> dict:
         spsolve_args.update(mode_args)
         adjoint = spsolve(K.tocsc(), g_, **spsolve_args)
     elif mode == "minres":
-        minres_args = {}
+        minres_args = {
+            "rtol": 1e-9
+        }
         minres_args.update(mode_args)
         adjoint = minres(K.tocsc(), g_, **minres_args)[0]
     
