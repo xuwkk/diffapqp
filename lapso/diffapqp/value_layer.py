@@ -316,6 +316,7 @@ class ValueFuncLayer(torch.nn.Module):
             warnings.warn(
                 "The problem is solved in an inaccurate way. Please consider using a more accurate solver."
             )
+            print(f"The value is: {cvxpy_prob.value}")
         elif cvxpy_prob.status != "optimal":
             raise ValueError(f"The problem is not solved. Status: {cvxpy_prob.status}")
 

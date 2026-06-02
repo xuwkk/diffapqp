@@ -371,7 +371,7 @@ def get_default_solver_args(solver, eps = None):
         solver_args = {
             "eps_abs": 1e-5 if eps is None else eps, # in cvxpy, the default is 1e-5
             "eps_rel": 1e-5 if eps is None else eps, # in cvxpy, the default is 1e-5
-            "max_iter": 10000,
+            "max_iter": 100000,
         }
     elif solver.upper() == "GUROBI":
         solver_args = {
@@ -382,8 +382,8 @@ def get_default_solver_args(solver, eps = None):
         }
     elif solver.upper() == "SCS":
         solver_args = {
-            "eps_abs": 1e-4 if eps is None else eps,  # default 1e-4
-            "eps_rel": 1e-4 if eps is None else eps,  # default 1e-4
+            "eps_abs": 1e-6 if eps is None else eps,  # default 1e-4
+            "eps_rel": 1e-6 if eps is None else eps,  # default 1e-4
             "max_iters": 10000,
         }
     elif solver.upper() == "ECOS":
@@ -396,7 +396,7 @@ def get_default_solver_args(solver, eps = None):
         solver_args = {
             "tol_gap_abs": 1e-8 if eps is None else eps,
             "tol_gap_rel": 1e-8 if eps is None else eps,
-            "max_iter": 200
+            "max_iter": 1000
         }
     elif solver.upper() == "QPALM":
         solver_args = {

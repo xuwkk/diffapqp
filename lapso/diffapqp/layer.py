@@ -1,6 +1,8 @@
 """
 Layer: differentiates the optimizer solution map x*(theta).
 """
+from __future__ import annotations
+
 import os
 import torch
 import cvxpy as cp
@@ -9,16 +11,62 @@ from .value_layer import ValueFuncLayer
 from .solve_result import LayerSolveSummary
 from ..utils import flatten_fortran_torch_batch, unflatten_fortran_torch_batch
 import numpy as np
+import scipy.linalg as la
+import scipy.sparse as sp
 from scipy.sparse import bmat, diags
 from scipy.sparse.linalg import lsqr, minres, spsolve
 import warnings
+import multiprocessing as mp
 from multiprocessing.pool import ThreadPool
+
+
+def _as_dense_matrix(matrix):
+    return matrix.toarray() if sp.issparse(matrix) else np.asarray(matrix)
+
+
+def _orthonormal_row_basis(matrix, rank_tol: float):
+    """Return an orthonormal basis for the row space of ``matrix``."""
+    matrix = _as_dense_matrix(matrix)
+    if matrix.size == 0 or matrix.shape[0] == 0:
+        return np.zeros((matrix.shape[1], 0))
+
+    q_mat, r_mat = la.qr(matrix.T, mode="economic", pivoting=False)
+    diag = np.abs(np.diag(r_mat))
+    if diag.size == 0:
+        rank = 0
+    else:
+        threshold = rank_tol * max(matrix.shape) * max(1.0, diag[0])
+        rank = int(np.count_nonzero(diag > threshold))
+    return q_mat[:, :rank]
+
+
+def _rank_prune_active_ineq_indices(A_row_basis, G, active_idx, rank_tol: float):
+    """Keep active inequality rows independent relative to equality rows."""
+    if len(active_idx) == 0:
+        return active_idx
+
+    G_active = _as_dense_matrix(G[active_idx, :])
+    if A_row_basis.shape[1] > 0:
+        G_active = G_active - (G_active @ A_row_basis) @ A_row_basis.T
+
+    _, r_mat, pivots = la.qr(G_active.T, mode="economic", pivoting=True)
+    diag = np.abs(np.diag(r_mat))
+    if diag.size == 0:
+        rank = 0
+    else:
+        threshold = rank_tol * max(G_active.shape) * max(1.0, diag[0])
+        rank = int(np.count_nonzero(diag > threshold))
+    return np.sort(active_idx[pivots[:rank]])
+
 
 class Layer(ValueFuncLayer):
     
     # Used for resolving active-set tolerances from solver arguments
     _ABS_TOL_KEYS = ("eps_abs", "tol_gap_abs", "tol_feas", "tol_feas_abs")
     _REL_TOL_KEYS = ("eps_rel", "tol_gap_rel", "tol_feas_rel")
+    # Internal switch for reduced-KKT active-row rank pruning.
+    _PRUNE_ACTIVE_INEQ = False
+    _ACTIVE_RANK_TOL = 1e-10
 
     @staticmethod
     def _build_regularized_problem(problem: cp.Problem, regularization_eps: float) -> cp.Problem:
@@ -105,6 +153,11 @@ class Layer(ValueFuncLayer):
         
         # use the regularized problem to initialize the ValueFuncLayer
         super().__init__(self.regularized_problem, max_n_cores=max_n_cores)
+        self._A_row_basis = (
+            _orthonormal_row_basis(self.prob_data["A"], self._ACTIVE_RANK_TOL)
+            if self._PRUNE_ACTIVE_INEQ
+            else None
+        )
 
     
     def _build_solution_summary(self, results: list, standard_param_dict_numpy: dict,
@@ -130,11 +183,22 @@ class Layer(ValueFuncLayer):
         # Per-sample active inequality indices. The relative tolerance keeps the
         # test scale-aware when right-hand sides have different magnitudes.
         active_ineq_idx_list = [
-            np.where(np.abs(Gx[:, i] - h[:, i]) <= np.maximum(
-                                                            act_ineq_tol, 
-                                                            act_ineq_tol_rel * (1+np.abs(h[:, i]))
-                                                        )
-                                                    )[0] for i in range(batch_size)]
+            np.where(
+                np.abs(Gx[:, i] - h[:, i])
+                <= np.maximum(act_ineq_tol, act_ineq_tol_rel * (1 + np.abs(h[:, i])))
+            )[0]
+            for i in range(batch_size)
+        ]
+        if self._PRUNE_ACTIVE_INEQ:
+            active_ineq_idx_list = [
+                _rank_prune_active_ineq_indices(
+                    self._A_row_basis,
+                    self.prob_data["G"],
+                    active_idx,
+                    self._ACTIVE_RANK_TOL,
+                )
+                for active_idx in active_ineq_idx_list
+            ]
         
         return LayerSolveSummary(
             primal=x_batch,
@@ -229,16 +293,13 @@ class Layer(ValueFuncLayer):
             self._update_solution_cache(solver, batch_size, idx_list, summary.raw_solutions)
         
         # Stage 3: choose how to solve the backward adjoint system.
-        # Default to a direct sparse solve for robust adjoint accuracy on the
-        # square KKT systems used here. Iterative modes remain available for
-        # larger systems where direct factorization is too expensive.
         if mode is None:
-            mode = "spsolve"
-            # Previous iterative default:
-            # if reduced_kkt:
-            #     mode = "minres"
-            # else:
-            #     mode = "lsqr"
+            if reduced_kkt:
+                mode = "minres"
+            else:
+                mode = "lsqr"
+            # Direct sparse-solve default used in recent experiments:
+            # mode = "spsolve"
         elif mode == "minres" and not reduced_kkt:
             raise ValueError("minres mode is only supported for reduced KKT system.")
         elif mode == "lsqr" and reduced_kkt:
@@ -494,12 +555,14 @@ def _compute_adjoint(args: tuple) -> dict:
     # Everything is in the standard-form
     g, primal, dual_ineq, active_ineq_idx, h, reduced_kkt, mode, mode_args = args
     mode_args = {} if mode_args is None else dict(mode_args)
-    try:
-        prob_data = _GLOBAL_PROB_DATA
-    except NameError:
+    if mp.current_process().name != "MainProcess":
         # The backward process pool is initialized by ValueFuncLayer, so worker
-        # globals live in value_layer.py rather than this module.
+        # globals live in value_layer.py. With forked workers, this module may
+        # also inherit a stale _GLOBAL_PROB_DATA from a previous benchmark run;
+        # always prefer the pool-initialized worker data in child processes.
         prob_data = value_layer_module._GLOBAL_PROB_DATA
+    else:
+        prob_data = _GLOBAL_PROB_DATA
     
     # P, A, and G are sparse standard-form matrices.
     P = prob_data["P"]
