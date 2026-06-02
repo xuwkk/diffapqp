@@ -1,3 +1,12 @@
+developer_note.md
+*.npz
+*.out
+*.npy
+*.ipynb
+*.pdf
+*.csv
+archievd/
+
 # Python bytecode and caches
 __pycache__/
 *.py[cod]

@@ -86,15 +86,15 @@ This includes:
 - warm-start + update
 
 ```bash
-python tutorial/valuefunc_benchmark.py --solver OSQP --samples 256 --batch-size 32 --n-cores 8 --size small
+python benchmark/benchmark_value_layer.py --solver OSQP --samples 256 --batch-size 32 --n-cores 8 --size small
 ```
 
 Common options:
 
 ```bash
-python tutorial/valuefunc_benchmark.py --solver OSQP --samples 20 --batch-size 20 --n-cores 10 --size large --matrix-format dense --problem-type qp --noise 0.1
-python tutorial/valuefunc_benchmark.py --solver SCS --samples 20 --batch-size 20 --n-cores 10 --size large --matrix-format dense --problem-type qp --noise 0.1
-python tutorial/valuefunc_benchmark.py --solver CLARABEL --samples 20 --batch-size 20 --n-cores 10 --size medium --matrix-format dense --problem-type qp --noise 0.1
+python benchmark/benchmark_value_layer.py --solver OSQP --samples 20 --batch-size 20 --n-cores 10 --size large --matrix-format dense --problem-type qp --noise 0.1 --data-mode well_conditioned
+python benchmark/benchmark_value_layer.py --solver SCS --samples 20 --batch-size 20 --n-cores 10 --size large --matrix-format dense --problem-type qp --noise 0.1 --data-mode well_conditioned
+python benchmark/benchmark_value_layer.py --solver CLARABEL --samples 20 --batch-size 20 --n-cores 10 --size medium --matrix-format dense --problem-type qp --noise 0.1 --data-mode well_conditioned
 ```
 
 The speedup column is based on `forward_time(s)`, so it focuses on solver and
@@ -102,14 +102,28 @@ canonicalization speed rather than the very small value-function backward pass.
 The table still reports `wall(s)`, `canon_time(s)`, `solve_time(s)`, and
 `backward_time(s)` for context.
 
+For `--problem-type lp`, the benchmark generator uses primal-dual certified
+instances instead of pairing a random linear cost with an arbitrary feasible
+polyhedron. That keeps the LP benchmark bounded and avoids accidental
+unbounded samples during solver comparisons.
+
+The benchmark generator now supports:
+- `--data-mode well_conditioned`
+- `--data-mode random`
+
+`well_conditioned` is the tutorial default. It uses a controlled-spectrum `P`
+for QPs together with normalized, well-scaled `A`/`G` matrices so that solver
+and gradient comparisons are easier to interpret. `random` keeps the older
+less-controlled construction and is better treated as a rough stress-test mode.
+
 When `--solver SCS` or `--solver CLARABEL` is used, the benchmark also compares
 `ValueFuncLayer` against `cvxpylayers` using the same solver arguments. The
 comparison reports the value difference plus cosine similarity for gradients
 with respect to `q`, `h`, and `b`.
 
 ```bash
-python tutorial/valuefunc_benchmark.py --solver SCS --samples 32 --batch-size 32 --size small
-python tutorial/valuefunc_benchmark.py --solver CLARABEL --samples 32 --batch-size 32 --size small
+python benchmark/benchmark_value_layer.py --solver SCS --samples 32 --batch-size 32 --size small --data-mode well_conditioned
+python benchmark/benchmark_value_layer.py --solver CLARABEL --samples 32 --batch-size 32 --size small --data-mode well_conditioned
 ```
 
 ## Layer Solution-Map Multi-Batch Benchmark
@@ -119,10 +133,10 @@ but differentiate a downstream solution-map loss `sum(x*)` instead of the optima
 value function.
 
 ```bash
-python tutorial/layer_benchmark.py --solver OSQP --samples 32 --batch-size 32 --n-cores 8 --size small
+python benchmark/benchmark_layer.py --solver OSQP --samples 32 --batch-size 32 --n-cores 8 --size small --data-mode well_conditioned
 ```
 
-The benchmark uses the same warm/update modes as `valuefunc_benchmark.py`, but
+The benchmark uses the same warm/update modes as `benchmark_value_layer.py`, but
 its backward pass solves an adjoint KKT system for the solution-map loss. The
 speedup column is also based on `forward_time(s)` for consistency with the
 value-function benchmark; check `backward_time(s)` separately to understand the
@@ -131,13 +145,13 @@ adjoint cost.
 Use the reduced active-set KKT adjoint system:
 
 ```bash
-python tutorial/layer_benchmark.py --solver OSQP --samples 32 --batch-size 32 --size small --reduced-kkt
+python benchmark/benchmark_layer.py --solver OSQP --samples 32 --batch-size 32 --size small --reduced-kkt --data-mode well_conditioned
 ```
 
 You can also choose the adjoint linear solve mode explicitly:
 
 ```bash
-python tutorial/layer_benchmark.py --solver OSQP --samples 32 --batch-size 32 --size small --reduced-kkt --adjoint-mode minres
+python benchmark/benchmark_layer.py --solver OSQP --samples 32 --batch-size 32 --size small --reduced-kkt --adjoint-mode minres --data-mode well_conditioned
 ```
 
 Adjoint mode notes:
@@ -154,9 +168,15 @@ benchmark also compares the solution target `x` and solution-map gradients
 against `cvxpylayers`. The comparison reports the `x` difference plus cosine
 similarity for gradients with respect to `q`, `h`, and `b`.
 
+For LP solution-map experiments, you can optionally add a small quadratic term
+through `--regularization-eps` to turn the LP into a nearby strongly convex QP.
+This is useful when the exact LP solution map is too ill-conditioned for stable
+gradient comparisons.
+
 ```bash
-python tutorial/layer_benchmark.py --solver SCS --samples 32 --batch-size 32 --size small
-python tutorial/layer_benchmark.py --solver CLARABEL --samples 32 --batch-size 32 --size small
+python benchmark/benchmark_layer.py --solver SCS --samples 32 --batch-size 32 --size small --data-mode well_conditioned
+python benchmark/benchmark_layer.py --solver CLARABEL --samples 32 --batch-size 32 --size small --data-mode well_conditioned
+python benchmark/benchmark_layer.py --solver CLARABEL --samples 32 --batch-size 32 --size small --problem-type lp --reduced-kkt --regularization-eps 1e-4 --data-mode well_conditioned
 ```
 
 ## Shared Benchmark Helpers
@@ -166,10 +186,10 @@ timing summaries, CLI options, and compact `cvxpylayers` comparison formatting
 through:
 
 ```text
-tutorial/benchmark_common.py
+benchmark/benchmark_common.py
 ```
 
 The benchmark-specific parts remain separate:
-- `valuefunc_benchmark.py` compares the optimal value `V(theta)`.
-- `layer_benchmark.py` compares the solution target `x*(theta)` through the
+- `benchmark_value_layer.py` compares the optimal value `V(theta)`.
+- `benchmark_layer.py` compares the solution target `x*(theta)` through the
   downstream loss `sum(x*)`.

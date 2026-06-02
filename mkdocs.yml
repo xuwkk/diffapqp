@@ -1,0 +1,44 @@
+site_name: lapso
+site_description: Math-driven documentation for differentiable affine-parametric QP/LP layers.
+repo_url: https://github.com/<your-github-username>/lapso
+repo_name: lapso
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.expand
+    - content.code.copy
+    - search.highlight
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.arithmatex:
+      generic: true
+  - pymdownx.superfences
+  - pymdownx.inlinehilite
+
+extra_javascript:
+  - https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js
+
+nav:
+  - Home: index.md
+  - Installation: installation.md
+  - Theory:
+      - Overview: theory/index.md
+      - Problem Formulation: theory/problem-formulation.md
+      - Standard Form: theory/standard-form.md
+      - Value Function Layer: theory/value-layer.md
+      - Solution Map Layer: theory/solution-layer.md
+      - Regularity And LP Notes: theory/regularity-and-lp.md
+  - Implementation:
+      - Code Map: implementation/code-map.md
+      - Function Usage: implementation/function-usage.md
+      - ValueFuncLayer: implementation/valuefunc-layer.md
+  - Tutorials:
+      - Benchmark Guide: tutorials/benchmarks.md
+  - References:
+      - Tests And Validation: references/tests-and-validation.md

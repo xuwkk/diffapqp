@@ -2,6 +2,7 @@ import importlib.util
 import pathlib
 import sys
 
+import cvxpy as cp
 import numpy as np
 import scipy.sparse as ssparse
 import pytest
@@ -61,12 +62,128 @@ class _FakeParamQPProg:
         self.variables = variables
 
 
+def _to_std_param_value(value):
+    arr = np.asarray(value)
+    if arr.ndim == 0:
+        # Scalar parameters are represented as length-1 vectors in standard form.
+        return np.array([arr.item()])
+    if arr.ndim == 1:
+        return arr
+    # CVXPY canonicalization vectorizes matrix parameters in column-major order.
+    return arr.reshape(-1, order="F")
+
+
+def _solve_pair_and_compare(prob, param_values, rtol=1e-4, atol=1e-5):
+    # Convert the original problem into the extracted and reconstructed standard form.
+    std_prob, _, _ = utils.return_standard_form_in_cvxpy(
+        prob, sparse=False, canonicalize_solver="OSQP"
+    )
+    
+    # assign parameter
+    for name, value in param_values.items():
+        prob.param_dict[name].value = value
+        # Standard-form parameters are flattened vectors.
+        std_prob.param_dict[name].value = _to_std_param_value(value)
+
+    solve_kwargs = {"solver": cp.OSQP, "eps_abs": 1e-7, "eps_rel": 1e-7, "max_iter": 20000}
+    prob.solve(**solve_kwargs)        # solve original problem
+    std_prob.solve(**solve_kwargs)    # solve standard form problem
+
+    assert prob.status in ("optimal", "optimal_inaccurate")
+    assert std_prob.status in ("optimal", "optimal_inaccurate")
+    # Objective-value equivalence is the core end-to-end correctness check.
+    np.testing.assert_allclose(prob.value, std_prob.value, rtol=rtol, atol=atol)
+
+
+# -----------------------------------------------------------------------------
+# APQP/APLP form validation tests
+# -----------------------------------------------------------------------------
+
+
+# Purpose: confirm a standard affine-parametric QP with RHS-only parameter dependence is accepted.
+def test_validate_apqp_problem_accepts_rhs_parametric_qp():
+    x = cp.Variable(2)
+    q = cp.Parameter(2, name="q")
+    b = cp.Parameter(1, name="b")
+    h = cp.Parameter(2, name="h")
+
+    prob = cp.Problem(
+        cp.Minimize(0.5 * cp.sum_squares(x) + q @ x),
+        [np.array([[1.0, -1.0]]) @ x == b, x <= h],
+    )
+
+    utils.validate_apqp_problem(prob)
+    assert utils.is_apqp_problem(prob)
+
+
+# Purpose: reject inequality constraints where parameters appear on the left-hand side.
+def test_validate_apqp_problem_rejects_parameter_on_lhs_inequality():
+    x = cp.Variable(2)
+    h = cp.Parameter(2, name="h")
+    prob = cp.Problem(cp.Minimize(cp.sum_squares(x)), [h <= x])
+
+    with pytest.raises(ValueError, match="left-hand side"):
+        utils.validate_apqp_problem(prob)
+    assert not utils.is_apqp_problem(prob)
+
+
+# Purpose: reject parameterized constraint matrices, e.g. G(theta) x <= h.
+def test_validate_apqp_problem_rejects_parameterized_inequality_matrix():
+    x = cp.Variable(2)
+    a = cp.Parameter(2, name="a")
+    prob = cp.Problem(cp.Minimize(cp.sum_squares(x)), [a @ x <= 1])
+
+    with pytest.raises(ValueError, match="left-hand side"):
+        utils.validate_apqp_problem(prob)
+    assert not utils.is_apqp_problem(prob)
+
+
+# Purpose: reject equality constraints where parameters appear on the left-hand side.
+def test_validate_apqp_problem_rejects_parameter_on_lhs_equality():
+    x = cp.Variable(2)
+    b = cp.Parameter(2, name="b")
+    prob = cp.Problem(cp.Minimize(cp.sum_squares(x)), [b == x])
+
+    with pytest.raises(ValueError, match="left-hand side"):
+        utils.validate_apqp_problem(prob)
+    assert not utils.is_apqp_problem(prob)
+
+
+# Purpose: reject parameterized quadratic matrices P(theta) in the objective.
+def test_validate_apqp_problem_rejects_parameterized_quadratic_matrix():
+    x = cp.Variable(2)
+    P = cp.Parameter((2, 2), PSD=True, name="P")
+    P.value = np.eye(2)
+    prob = cp.Problem(cp.Minimize(0.5 * cp.quad_form(x, P)), [x <= 1])
+
+    with pytest.raises(ValueError, match="parameterized quadratic matrices"):
+        utils.validate_apqp_problem(prob, require_dpp=False)
+    assert not utils.is_apqp_problem(prob, require_dpp=False)
+
+
+# Purpose: reject mixed-integer problems for differentiable-layer use.
+def test_validate_apqp_problem_rejects_discrete_variables():
+    x = cp.Variable(integer=True)
+    prob = cp.Problem(cp.Minimize(cp.square(x)), [x >= 0])
+
+    with pytest.raises(ValueError, match="continuous problems"):
+        utils.validate_apqp_problem(prob)
+    assert not utils.is_apqp_problem(prob)
+
+
+# -----------------------------------------------------------------------------
+# Low-level extraction and bookkeeping tests for return_standard_form
+# -----------------------------------------------------------------------------
+
+
+# Purpose: confirm flattened-size bookkeeping matches scalar, vector, and matrix inputs.
 def test_flattened_size_supports_scalar_vector_matrix():
     assert utils._flattened_size(()) == 1
     assert utils._flattened_size((3,)) == 3
     assert utils._flattened_size((2, 4)) == 8
 
 
+# Purpose: verify unconstrained problems still return correctly sized objective and parameter blocks.
 def test_return_standard_form_unconstrained_multi_var_multi_param(monkeypatch):
     no_var = 7  # x(2) + X(2x2) + s(scalar)
     total_param_cols = 7  # p1(1) + p2(2) + pmat(4)
@@ -74,11 +191,9 @@ def test_return_standard_form_unconstrained_multi_var_multi_param(monkeypatch):
         constr_size=0,
         var_len=no_var,
         p_array=np.arange(no_var * no_var, dtype=float).reshape(no_var * no_var, 1),
-        # q_tilde rows = no_var + 1, cols = n_param_cols + 1
         q_array=np.arange((no_var + 1) * (total_param_cols + 1), dtype=float).reshape(
             no_var + 1, total_param_cols + 1
         ),
-        # no constraints => no rows, but keep at least one column
         a_array=np.zeros((0, total_param_cols + 1)),
         param_id_to_col={1: 0, 2: 1, 3: 3},
         param_id_to_size={1: 1, 2: 2, 3: 4},
@@ -114,13 +229,11 @@ def test_return_standard_form_unconstrained_multi_var_multi_param(monkeypatch):
     assert bool_dim == []
 
 
+# Purpose: ensure the sentinel parameter id -1 is skipped without dropping later real parameters.
 def test_return_standard_form_skips_only_sentinel_minus_one(monkeypatch):
     no_var = 2
     no_cons = 1
 
-    # Layout expected by utils.return_standard_form:
-    # - first no_var * no_cons rows in last column encode A_tilde entries
-    # - last no_cons rows encode b_tilde and B_tilde
     fake_prog = _FakeParamQPProg(
         constr_size=no_cons,
         var_len=no_var,
@@ -134,12 +247,11 @@ def test_return_standard_form_skips_only_sentinel_minus_one(monkeypatch):
         ),
         a_array=np.array(
             [
-                [0.0, 0.0, 3.0],   # A_tilde[0,0]
-                [0.0, 0.0, -2.0],  # A_tilde[0,1]
-                [5.0, 6.0, -4.0],  # B_tilde row and b_tilde
+                [0.0, 0.0, 3.0],
+                [0.0, 0.0, -2.0],
+                [5.0, 6.0, -4.0],
             ]
         ),
-        # Put -1 first to verify we continue (not break)
         param_id_to_col={-1: 0, 10: 1},
         param_id_to_size={10: 1},
         variables=[_FakeVar("X", (2, 3)), _FakeVar("s", ())],
@@ -154,28 +266,24 @@ def test_return_standard_form_skips_only_sentinel_minus_one(monkeypatch):
         prob=None
     )
 
-    # Sentinel -1 should be skipped, but parameter 10 should still be processed.
     assert "theta" in Q
     assert "theta" in B
     assert "theta" in H
     assert Q["theta"].shape == (2, 1)
     assert B["theta"].shape == (1, 1)
     assert H["theta"].shape == (0, 1)
-
-    # 2D and scalar flattened sizes.
     assert var_name_to_size == {"X": 6, "s": 1}
     assert int_dim == [0]
     assert bool_dim == []
 
 
+# Purpose: check that equality/inequality blocks and parameter slices are split with the right signs.
 def test_return_standard_form_constrained_multi_parameter_blocks(monkeypatch):
     no_var = 3
     no_cons = 4
     zero_dim = 2
     n_param_cols = 4
 
-    # Desired A_tilde in shape (no_cons, no_var):
-    # first 2 rows -> equality, last 2 rows -> inequality (later negated into G).
     a_tilde_expected = np.array(
         [
             [1.0, 2.0, 3.0],
@@ -194,7 +302,6 @@ def test_return_standard_form_constrained_multi_parameter_blocks(monkeypatch):
         ]
     )
 
-    # Build raw A matrix expected by current extraction logic.
     a_vectorized = a_tilde_expected.T.reshape(-1)
     a_raw = np.zeros((no_var * no_cons + no_cons, n_param_cols + 1))
     a_raw[: no_var * no_cons, -1] = a_vectorized
@@ -208,7 +315,9 @@ def test_return_standard_form_constrained_multi_parameter_blocks(monkeypatch):
             [31.0, 32.0, 33.0, 34.0],
         ]
     )
-    q_raw = np.vstack([np.hstack([q_tilde, np.array([[1.0], [2.0], [3.0]])]), np.zeros((1, n_param_cols + 1))])
+    q_raw = np.vstack(
+        [np.hstack([q_tilde, np.array([[1.0], [2.0], [3.0]])]), np.zeros((1, n_param_cols + 1))]
+    )
 
     fake_prog = _FakeParamQPProg(
         constr_size=no_cons,
@@ -216,7 +325,6 @@ def test_return_standard_form_constrained_multi_parameter_blocks(monkeypatch):
         p_array=np.arange(no_var * no_var, dtype=float).reshape(no_var * no_var, 1),
         q_array=q_raw,
         a_array=a_raw,
-        # Put sentinel in the middle to validate continue behavior.
         param_id_to_col={1: 0, -1: 1, 2: 2},
         param_id_to_size={1: 1, 2: 2},
         variables=[_FakeVar("x", (3,))],
@@ -241,6 +349,7 @@ def test_return_standard_form_constrained_multi_parameter_blocks(monkeypatch):
     np.testing.assert_allclose(Q["beta"], q_tilde[:, 2:4])
 
 
+# Purpose: verify empty parameter dictionaries are returned cleanly when the user model has no parameters.
 def test_return_standard_form_handles_no_user_parameters(monkeypatch):
     no_var = 2
     no_cons = 1
@@ -272,6 +381,7 @@ def test_return_standard_form_handles_no_user_parameters(monkeypatch):
     assert H == {}
 
 
+# Purpose: confirm sparse=True converts the extracted dense arrays and parameter blocks to CSC matrices.
 def test_return_standard_form_sparse_flag_returns_csc(monkeypatch):
     no_var = 2
     no_cons = 1
@@ -310,3 +420,97 @@ def test_return_standard_form_sparse_flag_returns_csc(monkeypatch):
     assert ssparse.isspmatrix_csc(B["p"])
     assert ssparse.isspmatrix_csc(H["p"])
 
+
+# -----------------------------------------------------------------------------
+# End-to-end canonicalization tests for return_standard_form_in_cvxpy
+# -----------------------------------------------------------------------------
+
+
+# Purpose: ensure objective-only parameters survive extraction and reconstruction unchanged.
+def test_canonicalization_unconstrained_objective_only_parameters():
+    x = cp.Variable(3)
+    q = cp.Parameter(3, name="q")
+    s = cp.Parameter(name="s")
+    objective = cp.Minimize(0.5 * cp.sum_squares(x) + q @ x + s * cp.sum(x))
+    prob = cp.Problem(objective, [])
+
+    _solve_pair_and_compare(prob, {"q": np.array([1.0, -2.0, 0.3]), "s": 0.7})
+
+
+# Purpose: check a mixed equality/inequality problem with vector parameters reconstructs the same objective value.
+def test_canonicalization_eq_and_ineq_constraints_with_vector_parameters():
+    x = cp.Variable(3)
+    q = cp.Parameter(3, name="q")
+    b = cp.Parameter(1, name="b")
+    h = cp.Parameter(3, name="h")
+
+    A = np.array([[1.0, 2.0, -1.0]])
+    objective = cp.Minimize(0.5 * cp.sum_squares(x) + q @ x)
+    constraints = [A @ x == b, x <= h]
+    prob = cp.Problem(objective, constraints)
+
+    _solve_pair_and_compare(
+        prob,
+        {"q": np.array([0.2, -0.4, 0.1]), "b": np.array([0.5]), "h": np.array([1.2, 1.5, 2.0])},
+    )
+
+
+# Purpose: verify multiple variables and multiple parameter blocks are all preserved through reconstruction.
+def test_canonicalization_multiple_variables_multiple_parameters():
+    x = cp.Variable(2)
+    y = cp.Variable(2)
+    p = cp.Parameter(2, name="p")
+    q = cp.Parameter(2, name="q")
+    d = cp.Parameter(2, name="d")
+    u = cp.Parameter(2, name="u")
+
+    objective = cp.Minimize(0.5 * cp.sum_squares(x) + 0.5 * cp.sum_squares(y) + p @ x + q @ y)
+    constraints = [x + y == d, x - y <= u]
+    prob = cp.Problem(objective, constraints)
+
+    _solve_pair_and_compare(
+        prob,
+        {
+            "p": np.array([0.3, -0.1]),
+            "q": np.array([-0.2, 0.6]),
+            "d": np.array([1.0, -0.5]),
+            "u": np.array([0.4, 0.8]),
+        },
+    )
+
+
+# Purpose: confirm matrix-shaped variables and objective parameters use the expected column-major vectorization.
+def test_canonicalization_2d_variable_and_2d_parameter_objective():
+    X = cp.Variable((2, 2))
+    C = cp.Parameter((2, 2), name="C")
+    r = cp.Parameter(2, name="r")
+    c = cp.Parameter(2, name="c")
+
+    objective = cp.Minimize(0.5 * cp.sum_squares(X) + cp.sum(cp.multiply(C, X)))
+    constraints = [cp.sum(X, axis=1) <= r, cp.sum(X, axis=0) == c]
+    prob = cp.Problem(objective, constraints)
+
+    _solve_pair_and_compare(
+        prob,
+        {
+            "C": np.array([[0.1, -0.3], [0.7, 0.2]]),
+            "r": np.array([1.2, 0.8]),
+            "c": np.array([0.6, 0.5]),
+        },
+    )
+
+
+# Purpose: verify matrix-shaped inequality parameters are reconstructed into the correct H blocks.
+def test_canonicalization_2d_parameter_in_constraints():
+    X = cp.Variable((2, 2))
+    H = cp.Parameter((2, 2), name="H")
+    W = cp.Parameter((2, 2), name="W")
+
+    objective = cp.Minimize(0.5 * cp.sum_squares(X) + cp.sum(cp.multiply(W, X)))
+    constraints = [X <= H, X >= -1.0]
+    prob = cp.Problem(objective, constraints)
+
+    _solve_pair_and_compare(
+        prob,
+        {"H": np.array([[0.5, 1.0], [0.2, 0.8]]), "W": np.array([[0.4, -0.2], [0.1, 0.3]])},
+    )
