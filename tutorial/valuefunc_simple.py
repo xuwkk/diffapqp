@@ -1,8 +1,8 @@
 """
-User-friendly tutorial: original CVXPY problem -> standardized form.
+User-friendly tutorial: value-map layer (`ValueFuncLayer`) quick start.
 
 Run from repo root:
-    python tutorial/user_friendly_tutorial.py
+    python tutorial/valuefunc_simple.py
 """
 
 from __future__ import annotations
@@ -10,7 +10,6 @@ from __future__ import annotations
 import pathlib
 import sys
 
-import cvxpy as cp
 import numpy as np
 
 # Ensure local imports work when running this file directly.
@@ -18,17 +17,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from lao.utils import return_standard_form_in_cvxpy
-
-
-def _to_std_param_value(value):
-    """Map original parameter value to standardized parameter vector."""
-    arr = np.asarray(value)
-    if arr.ndim == 0:
-        return np.array([arr.item()])
-    if arr.ndim == 1:
-        return arr
-    return arr.reshape(-1, order="F")
+from _common import build_demo_problem, solve_original_and_standard, standardize_and_assign
 
 
 def _try_compare_with_cvxpylayers(prob, x_var, q_param, b_param, values, ref_value, ref_x):
@@ -39,7 +28,7 @@ def _try_compare_with_cvxpylayers(prob, x_var, q_param, b_param, values, ref_val
         from cvxpylayers.torch import CvxpyLayer
         from lao.diffapqp.value_layer import ValueFuncLayer
     except Exception:
-        print("Skipped: cvxpylayers/torch (or ValueFuncLayer deps) is not available.")
+        print("Skipped: cvxpylayers/torch (or value-map layer deps) is not available.")
         return
 
     layer = CvxpyLayer(prob, parameters=[q_param, b_param], variables=[x_var])
@@ -54,8 +43,8 @@ def _try_compare_with_cvxpylayers(prob, x_var, q_param, b_param, values, ref_val
     np.testing.assert_allclose(x_np, ref_x, rtol=1e-3, atol=2e-4)
     print("cvxpylayers check: PASS")
 
-    print("\n== Step 7: Compare backward gradients (ValueFuncLayer vs cvxpylayers) ==")
-    # ValueFuncLayer backward on value function.
+    print("\n== Step 7: Compare backward gradients (value-map layer vs cvxpylayers) ==")
+    # Value-map layer backward on the value map.
     vf_layer = ValueFuncLayer(prob, max_n_cores=1)
     q_vf = torch.tensor([[values["q"][0], values["q"][1]]], dtype=torch.float32, requires_grad=True)
     b_vf = torch.tensor([[values["b"][0]]], dtype=torch.float32, requires_grad=True)
@@ -65,14 +54,13 @@ def _try_compare_with_cvxpylayers(prob, x_var, q_param, b_param, values, ref_val
         warm_start=False,
         update=False,
         solver="OSQP",
-        n_cores=1,
     )
     vf_value = vf_value_batch.sum()
     vf_value.backward()
     grad_q_vf = q_vf.grad.detach().cpu().numpy()[0]
     grad_b_vf = b_vf.grad.detach().cpu().numpy()[0]
 
-    # cvxpylayers backward on value function built from returned primal solution.
+    # cvxpylayers backward on value map built from returned primal solution.
     q_cvx = torch.tensor(values["q"], dtype=torch.float32).unsqueeze(0).requires_grad_(True)
     b_cvx = torch.tensor(values["b"], dtype=torch.float32).unsqueeze(0).requires_grad_(True)
     x_sol, = layer(q_cvx, b_cvx)
@@ -88,35 +76,24 @@ def _try_compare_with_cvxpylayers(prob, x_var, q_param, b_param, values, ref_val
 
 def main():
     print("== Step 1: Build an original parametric QP ==")
-    x = cp.Variable(2)
-    q = cp.Parameter(2, name="q")
-    b = cp.Parameter(1, name="b")
-
-    objective = cp.Minimize(0.5 * cp.sum_squares(x) + q @ x)
-    constraints = [cp.sum(x) == b, x >= 0]
-    prob = cp.Problem(objective, constraints)
+    prob, x, q, b = build_demo_problem()
 
     print("Variables:", [v.name() for v in prob.variables()])
     print("Parameters:", [p.name() for p in prob.parameters()])
 
     print("\n== Step 2: Convert to standardized problem ==")
-    std_prob, var_size_dict, prob_data = return_standard_form_in_cvxpy(
-        prob, sparse=False, canonicalize_solver="OSQP"
+    values = {"q": np.array([1.0, -0.5]), "b": np.array([1.2])}
+    std_prob, var_size_dict, prob_data = standardize_and_assign(
+        prob, values, canonicalize_solver="OSQP"
     )
     print("Standardized variable sizes:", var_size_dict)
     print("P shape:", prob_data["P"].shape, "| A shape:", prob_data["A"].shape, "| G shape:", prob_data["G"].shape)
 
     print("\n== Step 3: Assign parameter values ==")
-    values = {"q": np.array([1.0, -0.5]), "b": np.array([1.2])}
-    for name, value in values.items():
-        prob.param_dict[name].value = value
-        std_prob.param_dict[name].value = _to_std_param_value(value)
     print("Assigned:", {k: np.asarray(v).tolist() for k, v in values.items()})
 
     print("\n== Step 4: Solve both problems and compare ==")
-    solve_kwargs = {"solver": cp.OSQP, "eps_abs": 1e-7, "eps_rel": 1e-7, "max_iter": 20000}
-    prob.solve(**solve_kwargs)
-    std_prob.solve(**solve_kwargs)
+    solve_original_and_standard(prob, std_prob)
 
     print("Original status:", prob.status, "| value:", float(prob.value))
     print("Standardized status:", std_prob.status, "| value:", float(std_prob.value))

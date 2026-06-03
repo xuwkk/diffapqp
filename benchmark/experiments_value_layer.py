@@ -18,12 +18,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 VALUE_LAYER_EXPERIMENT_GROUPS = {
-    # "qp_group_1": {
-    #     "problem_type": ["qp"],
-    #     "solver": ["OSQP", "QPALM", "PROXQP", "GUROBI", "SCS", "CLARABEL"],
-    #     "matrix_format": ["dense", "sparse"],
-    #     "data_mode": ["well_conditioned", "random"],
-    # },
+    "qp_group_1": {
+        "problem_type": ["qp"],
+        "solver": ["OSQP", "QPALM", "PROXQP", "GUROBI", "SCS", "CLARABEL"],
+        "matrix_format": ["dense", "sparse"],
+        "data_mode": ["well_conditioned", "random"],
+    },
     "lp_group_1": {
         "problem_type": ["lp"],
         "solver": ["OSQP", "QPALM", "PROXQP", "GUROBI", "SCS", "CLARABEL"],

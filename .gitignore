@@ -6,6 +6,7 @@ developer_note.md
 *.pdf
 *.csv
 archievd/
+site/
 
 # Python bytecode and caches
 __pycache__/

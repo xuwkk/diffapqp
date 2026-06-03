@@ -1,10 +1,24 @@
 # Test Notes
 
-This README currently focuses on three fast regression test files:
+This folder contains fast regression tests for DiffAPQP behavior plus packaging
+and install-surface checks.
 
-- [tests/test_utils.py](test_utils.py)
-- [tests/test_diffapqp_valuefunclayer.py](test_diffapqp_valuefunclayer.py)
-- [tests/test_diffapqp_layer.py](test_diffapqp_layer.py)
+## Test modules at a glance
+
+- [tests/test_utils.py](test_utils.py): canonicalization/validation utilities.
+- [tests/test_diffapqp_valuefunclayer.py](test_diffapqp_valuefunclayer.py):
+  value-map layer (`ValueFuncLayer`) behavior.
+- [tests/test_diffapqp_layer.py](test_diffapqp_layer.py):
+  solution-map layer (`Layer`) behavior.
+- [tests/test_cvxpy_compat.py](test_cvxpy_compat.py):
+  custom-CVXPY fork detection and warnings.
+- [tests/test_packaging.py](test_packaging.py):
+  public API exports and package version metadata.
+- [tests/test_cvxpy_fork_extra.py](test_cvxpy_fork_extra.py):
+  fork-extra detection smoke test (Python 3.11+ only).
+
+Shared builders and finite-difference helpers live in
+`tests/diffapqp_test_helpers.py`.
 
 ## Utils Tests
 
@@ -22,7 +36,7 @@ The file includes:
   compare the original CVXPY problem and the reconstructed standard-form problem
   on objective value.
 
-## Problem Shape Coverage
+## Problem Coverage
 
 The current utils tests cover several different problem-shape settings:
 
@@ -50,9 +64,10 @@ The current utils tests cover several different problem-shape settings:
   tests check that `return_standard_form(..., sparse=True)` returns CSC matrices
   for the system blocks and parameter blocks.
 
-## ValueFuncLayer Tests
+## Value-map layer tests
 
-`test_diffapqp_valuefunclayer.py` keeps the `ValueFuncLayer` coverage
+`test_diffapqp_valuefunclayer.py` keeps the value-map layer
+(`ValueFuncLayer`) coverage
 intentionally small and focused on the essential layer contract:
 
 - forward output shapes for batched matrix-shaped inputs
@@ -60,9 +75,10 @@ intentionally small and focused on the essential layer contract:
 - gradient matching against finite differences for a small vector QP
 - gradient matching against finite differences for a small matrix QP
 
-## Layer Tests
+## Solution-map layer tests
 
-`test_diffapqp_layer.py` checks the differentiable solution-map layer:
+`test_diffapqp_layer.py` checks the differentiable solution-map layer
+(`Layer`):
 
 - gradient matching against finite directional differences for vector QPs
   using both full and reduced KKT backward paths
@@ -71,32 +87,63 @@ intentionally small and focused on the essential layer contract:
 - warm-start/update cache reuse
 - output and gradient shapes for matrix variables and parameters
 
-The shared builders and finite-difference helpers live in
-`tests/diffapqp_test_helpers.py`. Structural model validation remains covered
-by the utils tests.
+## Packaging and compatibility tests
 
-Run the utils tests with:
+`test_cvxpy_compat.py` checks:
+
+- `has_cvxpy_fork()` type contract (`bool`)
+- warning behavior when warm-start/update custom hooks are requested without
+  the custom CVXPY fork
+- no-warning behavior when the fork is present or when using a solver that does
+  not rely on the custom update path
+
+`test_packaging.py` checks:
+
+- `lao` public API exports (`Layer`, `ValueFuncLayer`, `__version__`,
+  `has_cvxpy_fork`)
+- installed distribution version matches `lao.__version__`
+
+`test_cvxpy_fork_extra.py` checks:
+
+- environment-level fork detection when `lao[cvxpy-fork]` is installed
+- test is skipped on Python `<3.11` because the fork path requires Python 3.11+
+
+## Running tests
+
+Run the full suite:
+
+```bash
+python -m pytest tests/ -q
+```
+
+Run all DiffAPQP-focused tests:
+
+```bash
+python -m pytest tests/test_utils.py tests/test_diffapqp_valuefunclayer.py tests/test_diffapqp_layer.py -q
+```
+
+Run packaging/compatibility tests only:
+
+```bash
+python -m pytest tests/test_packaging.py tests/test_cvxpy_compat.py tests/test_cvxpy_fork_extra.py -q
+```
+
+Run the utils tests:
 
 ```bash
 python -m pytest tests/test_utils.py -q
 ```
 
-Run the `ValueFuncLayer` tests with:
+Run the value-map layer (`ValueFuncLayer`) tests:
 
 ```bash
 python -m pytest tests/test_diffapqp_valuefunclayer.py -q
 ```
 
-Run the `Layer` tests with:
+Run the solution-map layer (`Layer`) tests:
 
 ```bash
 python -m pytest tests/test_diffapqp_layer.py -q
-```
-
-Run all DiffAPQP-focused tests with:
-
-```bash
-python -m pytest tests/test_utils.py tests/test_diffapqp_valuefunclayer.py tests/test_diffapqp_layer.py -q
 ```
 
 If you want more detail from pytest, drop `-q`:
@@ -105,4 +152,7 @@ If you want more detail from pytest, drop `-q`:
 python -m pytest tests/test_utils.py
 python -m pytest tests/test_diffapqp_valuefunclayer.py
 python -m pytest tests/test_diffapqp_layer.py
+python -m pytest tests/test_packaging.py
+python -m pytest tests/test_cvxpy_compat.py
+python -m pytest tests/test_cvxpy_fork_extra.py
 ```

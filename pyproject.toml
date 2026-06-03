@@ -39,7 +39,7 @@ cvxpy-fork = [
 ]
 # Scripts under benchmark/ and comparisons in tests/tutorials.
 benchmark = [
-    "cvxpylayers>=0.1.6",
+    "cvxpylayers==1.0.0",
 ]
 dev = [
     "pytest>=7.4",
