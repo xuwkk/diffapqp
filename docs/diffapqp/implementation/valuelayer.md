@@ -1,30 +1,16 @@
-# Usage of ValueFuncLayer
+# Value-Map Layer (`ValueFuncLayer`)
 
-## ValueFuncLayer
+`ValueFuncLayer` evaluates the optimal value map \\(V(\\theta)\\) of a
+parametric CVXPY problem and exposes gradients with respect to problem
+parameters.
 
-`ValueFuncLayer` evaluates the optimal value of a parametric CVXPY problem and
-provides gradients of that value with respect to the problem parameters.
-
-### API
+## Signature
 
 ```python
 ValueFuncLayer(problem, max_n_cores=os.cpu_count())
 ```
 
-**Parameters**
-
-`problem` : `cvxpy.Problem`
-:   Parametric CVXPY problem to solve. The problem must have at least one named
-    parameter and one named variable. It must be a supported continuous APQP/APLP
-    problem: parameters may appear in the linear objective term and constraint
-    right-hand sides, while the quadratic matrix and constraint matrices remain
-    constant.
-
-`max_n_cores` : `int`, default=`os.cpu_count()`
-:   Maximum number of worker slots used for batched solves. Use `1` for serial
-    execution. Use `-1` to request all available CPU cores.
-
-> In DiffAPQP, `max_n_cores` specifies the maximum number of parallel worker slots used to solve batched samples. Thus, during the solve phase, up to `max_n_cores` samples can be processed concurrently, giving an intended CPU usage of approximately `max_n_cores` cores. Problem-data preparation is performed serially, while nested BLAS/OpenMP threading is limited inside the parallel solve region to reduce oversubscription. This setting controls worker-level parallelism, not strict operating-system CPU affinity.
+Forward call:
 
 ```python
 value_batch, primal_dict, dual_eq, dual_ineq, raw_solutions, time_batch = layer(
@@ -38,66 +24,109 @@ value_batch, primal_dict, dual_eq, dual_ineq, raw_solutions, time_batch = layer(
 )
 ```
 
-**Parameters**
+## Parameters
+
+### Constructor
+
+`problem` : `cvxpy.Problem`
+: Parametric continuous APQP/APLP problem with named parameters and variables.
+
+`max_n_cores` : `int`, default `os.cpu_count()`
+: Maximum worker slots for batched solves (`1` for serial, `-1` for all cores).
+
+### Forward
 
 `param_dict` : `dict[str, torch.Tensor]`
-:   Batched parameter values. Keys must match the original CVXPY parameter
-    names. Each tensor must include a leading batch dimension. For example, a
-    CVXPY parameter with shape `(n,)` should be passed as `(batch_size, n)`.
+: Batched parameter tensors keyed by original CVXPY parameter names.
 
-`idx_list` : `list[int]`, default=`None`
-:   Stable sample identifiers for the current batch. Required when using
-    explicit warm starts with the modified solver interfaces, because the layer
-    stores warm-start vectors by sample id.
+`idx_list` : `list[int] | None`, default `None`
+: Stable sample ids used for warm-start cache reuse.
 
-`warm_start` : `bool`, default=`False`
-:   Whether to use cached solver-native iterates as warm starts. For modified
-    solvers, the first call for a sample initializes the cache; later calls with
-    the same `idx_list` entries can reuse it.
+`warm_start` : `bool`, default `False`
+: Reuse cached solver-native iterates where available.
 
-`update` : `bool`, default=`False`
-:   Whether to use the modified solver update path when available. The first
-    solve for a batch slot builds the solver workspace; later solves may update
-    the existing workspace instead of rebuilding it.
+`update` : `bool`, default `False`
+: Use solver update path where supported by the solver stack.
 
-`solver` : `str`, default=`"OSQP"`
-:   Solver name passed to CVXPY, such as `"OSQP"`, `"SCS"`, `"QPALM"`, or
-    `"PROXQP"`.
+`solver` : `str`, default `"OSQP"`
+: CVXPY solver name.
 
-`verbose` : `bool`, default=`False`
-:   Whether to enable solver verbosity.
+`verbose` : `bool`, default `False`
+: Enable solver verbosity.
 
-`solver_args` : `dict`, default=`{}`
-:   Additional solver options. These override the defaults returned by
-    `get_default_solver_args(solver)`.
+`solver_args` : `dict`, default `{}`
+: Extra solver options overriding defaults.
 
-**Returns**
+## Returns
 
-`value_batch` : `torch.Tensor` of shape `(batch_size,)`
-:   Optimal value for each sample. This tensor participates in PyTorch
-    autograd; its backward pass uses the envelope theorem.
+`value_batch` : `torch.Tensor`, shape `(batch_size,)`
+: Optimal value per sample; differentiable in PyTorch.
 
 `primal_dict` : `dict[str, torch.Tensor]`
-:   Optimal primal variables, keyed by original CVXPY variable name and
-    reshaped to the original CVXPY variable shapes with a leading batch
-    dimension.
+: Optimal primal variables keyed by variable name, with batch dimension.
 
-`dual_eq` : `torch.Tensor`
-:   Dual variables for equality constraints in the standard-form problem.
-
-`dual_ineq` : `torch.Tensor`
-:   Dual variables for inequality constraints in the standard-form problem.
+`dual_eq`, `dual_ineq` : `torch.Tensor`
+: Equality and inequality dual variables in standardized form.
 
 `raw_solutions` : `list`
-:   Raw solver-native solution objects, one per sample.
+: Raw solver-native outputs (one per sample).
 
 `time_batch` : `dict`
-:   Timing information for canonicalization, solving, and per-sample worker
-    profiling. See the time breakdown below.
+: Timing breakdown for canonicalization and solve phases.
 
-For modified solvers that support explicit warm starts and updates, pass a
-stable `idx_list` identifying the samples in the batch. The layer uses these
-ids to store and reuse warm-start vectors across calls:
+## Raises and Warnings
+
+- `ValueError` if the problem is unsupported or not solved to an acceptable status.
+- `UserWarning` when warm-start/update options require the custom CVXPY fork but
+  the current environment appears to use stock CVXPY.
+
+## Notes
+
+- Problem-data preparation is serial; solve stage can be parallelized up to
+  `max_n_cores`.
+- Nested BLAS/OpenMP threads are internally capped during parallel solve to
+  reduce oversubscription.
+- For repeated sample-wise warm-start/update, keep `idx_list` stable across
+  successive calls.
+
+### `time_batch` fields
+
+```python
+{
+    "canon_time": float,
+    "solve_time": float,
+    "sample_times": [
+        {
+            "worker_total_time": float,
+            "get_problem_data_time": float,
+            "solve_via_data_time": float,
+            "unpack_time": float,
+        },
+        ...
+    ],
+}
+```
+
+## Examples
+
+```python
+import cvxpy as cp
+import torch
+from lao.diffapqp.value_layer import ValueFuncLayer
+
+x = cp.Variable(2, name="x")
+q = cp.Parameter(2, name="q")
+prob = cp.Problem(cp.Minimize(0.5 * cp.sum_squares(x) + q @ x), [x >= 0, x <= 10])
+
+layer = ValueFuncLayer(prob, max_n_cores=1)
+q_batch = torch.tensor([[-1.0, -2.0], [0.5, -1.5]], dtype=torch.double, requires_grad=True)
+
+value_batch, primal_dict, *_ = layer({"q": q_batch}, solver="OSQP")
+loss = value_batch.sum()
+loss.backward()
+```
+
+Warm-start/update pattern:
 
 ```python
 value_batch, *_ = layer(
@@ -109,80 +138,13 @@ value_batch, *_ = layer(
 )
 ```
 
-### Time breakdown
+## See also
 
-After calling `forward()` for either `ValueFuncLayer` or `Layer`, the returned
-`time_batch` has the form:
+- [Solution-Map Layer](layer.md)
+- [API Overview](../api_overview.md)
+- [Value-Map Differentiation Theory](../theory/value-map.md)
+- [Numerical Notes](../theory/numerical-notes.md)
 
-```python
-{
-    "canon_time":   # total time spent calling CVXPY get_problem_data(...) for all samples;
-                    # currently done serially
+## References
 
-    "solve_time":   # wall-clock time spent solving all prepared samples;
-                    # if parallel, this is elapsed batch time, not the sum of sample times
-
-    "sample_times": [
-        {
-            "worker_total_time":        # total time inside one worker for one sample;
-                                        # roughly solve_via_data_time + unpack_time + small overhead
-
-            "get_problem_data_time":    # time spent preparing solver data for this sample
-
-            "solve_via_data_time":      # time spent in chain.solve_via_data(...);
-                                        # includes solver call plus CVXPY/binding overhead
-
-            "unpack_time":              # time spent unpacking the solver result back into CVXPY
-        }
-    ]
-}
-```
-
-> `sample_times` is mainly useful for debugging/profiling.
-
-> `get_problem_data`, `solve_via_data`, and `unpack_results` are the low-level route for preparing data, solving through the solving chain, and unpacking the raw solver result back into the CVXPY problem. See [CVXPY documentation](https://www.cvxpy.org/api_reference/cvxpy.problems.html).
-
-### Usage
-
-```python
-import cvxpy as cp
-import torch
-
-from lao.diffapqp.value_layer import ValueFuncLayer
-
-
-# Build a supported parametric QP.
-x = cp.Variable(2, name="x")
-q = cp.Parameter(2, name="q")
-
-prob = cp.Problem(
-    cp.Minimize(0.5 * cp.sum_squares(x) + q @ x),
-    [x >= 0, x <= 10],
-)
-
-# Create the layer once. max_n_cores=1 runs serially.
-layer = ValueFuncLayer(prob, max_n_cores=1)
-
-# Parameters are batched torch tensors. Here batch_size = 2.
-q_batch = torch.tensor(
-    [
-        [-1.0, -2.0],
-        [0.5, -1.5],
-    ],
-    dtype=torch.double,
-    requires_grad=True,
-)
-
-value_batch, primal_dict, dual_eq, dual_ineq, raw_solutions, time_batch = layer(
-    {"q": q_batch},
-    solver="OSQP",
-)
-
-# value_batch has shape (batch_size,). Backward uses the envelope theorem.
-loss = value_batch.sum()
-loss.backward()
-
-print(value_batch)
-print(primal_dict["x"])
-print(q_batch.grad)
-```
+- [CVXPY Problem API](https://www.cvxpy.org/api_reference/cvxpy.problems.html)

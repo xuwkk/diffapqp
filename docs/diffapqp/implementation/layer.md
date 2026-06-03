@@ -1,11 +1,10 @@
-# Usage of Layer
+# Solution-Map Layer (`Layer`)
 
-`Layer` evaluates the optimizer solution map of a parametric CVXPY problem and
-provides gradients of downstream losses with respect to the problem parameters.
-It returns the optimal primal variables, not just the optimal value; therfore
-implicit differentiation is needed. For "free" differentiation, please check the `ValueFuncLayer` documentation.
+`Layer` evaluates the optimizer solution map \\(x^*(\\theta)\\) for a parametric
+CVXPY problem and provides gradients of downstream losses with respect to
+problem parameters.
 
-## API
+## Signature
 
 ```python
 Layer(
@@ -17,32 +16,7 @@ Layer(
 )
 ```
 
-**Parameters**
-
-`problem` : `cvxpy.Problem`
-:   Parametric CVXPY problem to solve. The problem must be a supported
-    continuous APQP/APLP problem with named parameters and variables.
-
-`max_n_cores` : `int`, default=`os.cpu_count()`
-:   Maximum number of worker slots used for batched solves and backward
-    adjoint solves. Use `1` for serial execution. Use `-1` to request all
-    available CPU cores.
-
-`regularization_eps` : `float`, default=`0.0`
-:   Optional nonnegative quadratic regularization added to all decision
-    variables. This can help make LPs or weakly convex problems better behaved
-    for differentiating the optimizer map.
-
-`act_ineq_tol` : `float` or `None`, default=`None`
-:   Absolute tolerance used to identify active inequality constraints for the
-    reduced-KKT backward pass. If `None`, the layer infers a value from the
-    solver tolerances when possible.
-
-`act_ineq_tol_rel` : `float` or `None`, default=`None`
-:   Relative tolerance used with `act_ineq_tol` for scale-aware active-set
-    detection.
-
-Once the layer is initialized, it can be used normally like a PyTorch module.
+Forward call:
 
 ```python
 primal_dict, dual_eq, dual_ineq, raw_solutions, time_batch = layer(
@@ -59,111 +33,104 @@ primal_dict, dual_eq, dual_ineq, raw_solutions, time_batch = layer(
 )
 ```
 
-**Parameters**
+## Parameters
+
+### Constructor
+
+`problem` : `cvxpy.Problem`
+: Supported continuous APQP/APLP problem with named parameters and variables.
+
+`max_n_cores` : `int`, default `os.cpu_count()`
+: Maximum worker slots for batched solves and adjoint solves.
+
+`regularization_eps` : `float`, default `0.0`
+: Optional quadratic regularization applied to decision variables.
+
+`act_ineq_tol` : `float | None`, default `None`
+: Absolute active-set tolerance for reduced-KKT mode.
+
+`act_ineq_tol_rel` : `float | None`, default `None`
+: Relative active-set tolerance for reduced-KKT mode.
+
+### Forward
 
 `param_dict` : `dict[str, torch.Tensor]`
-:   Batched parameter values. Keys must match the original CVXPY parameter
-    names. Each tensor must include a leading batch dimension.
+: Batched parameter tensors keyed by CVXPY parameter names.
 
-`idx_list` : `list[int]`, default=`None`
-:   Stable sample identifiers for the current batch. Required when using
-    explicit warm starts with the modified solver interfaces.
+`idx_list` : `list[int] | None`, default `None`
+: Stable sample ids for warm-start cache reuse.
 
-`warm_start` : `bool`, default=`False`
-:   Whether to use cached solver-native iterates as warm starts.
+`warm_start`, `update` : `bool`
+: Warm-start and update controls for supported solver paths.
 
-`update` : `bool`, default=`False`
-:   Whether to use the modified solver update path when available.
+`solver` : `str`, default `"OSQP"`
+: CVXPY solver name.
 
-`solver` : `str`, default=`"OSQP"`
-:   Solver name passed to CVXPY, such as `"OSQP"`, `"SCS"`, `"QPALM"`, or
-    `"PROXQP"`.
+`verbose` : `bool`, default `False`
+: Enable solver verbosity.
 
-`verbose` : `bool`, default=`False`
-:   Whether to enable solver verbosity.
+`solver_args` : `dict`, default `{}`
+: Extra solver options.
 
-`solver_args` : `dict`, default=`{}`
-:   Additional solver options. These override the defaults returned by
-    `get_default_solver_args(solver)`.
+`reduced_kkt` : `bool`, default `False`
+: Use reduced active-set KKT adjoint instead of full KKT.
 
-`reduced_kkt` : `bool`, default=`False`
-:   Whether to use the reduced active-set KKT system in the backward pass. If
-    `False`, the full complementarity KKT system is used.
+`mode` : `{None, "lsqr", "spsolve", "minres"}`, default `None`
+: Adjoint linear solve mode.
 
-`mode` : `{None, "lsqr", "spsolve", "minres"}`, default=`None`
-:   Linear solver used for the backward adjoint system. If `None`, the layer
-    uses `"lsqr"` for the full KKT system and `"minres"` for the reduced KKT
-    system. `"minres"` is only supported with `reduced_kkt=True`.
+`mode_args` : `dict`, default `{}`
+: Extra arguments for adjoint linear solver.
 
-`mode_args` : `dict`, default=`{}`
-:   Extra keyword arguments passed to the adjoint linear solver.
-
-**Returns**
+## Returns
 
 `primal_dict` : `dict[str, torch.Tensor]`
-:   Optimal primal variables, keyed by original CVXPY variable name and
-    reshaped to the original CVXPY variable shapes with a leading batch
-    dimension. These tensors participate in PyTorch autograd.
+: Optimal primal variables keyed by original variable name. These tensors are
+autograd-connected for solution-map differentiation.
 
-`dual_eq` : `numpy.ndarray`
-:   Dual variables for equality constraints in the standard-form problem.
-
-`dual_ineq` : `numpy.ndarray`
-:   Dual variables for inequality constraints in the standard-form problem.
+`dual_eq`, `dual_ineq` : `numpy.ndarray`
+: Standard-form dual variables.
 
 `raw_solutions` : `list`
-:   Raw solver-native solution objects, one per sample.
+: Raw solver-native outputs (one per sample).
 
 `time_batch` : `dict`
-:   Timing information for canonicalization, solving, and per-sample worker
-    profiling.
+: Timing breakdown for canonicalization, solve, and worker profiling.
 
-### Usage
+## Raises and Warnings
+
+- `ValueError` for unsupported/invalid problem structure or failed solver status.
+- `UserWarning` when warm-start/update options require custom CVXPY hooks not
+  present in the current environment.
+
+## Notes
+
+- Full-KKT and reduced-KKT adjoints trade robustness vs speed depending on
+  problem class and conditioning.
+- Reduced-KKT mode relies on active-set detection tolerance (`act_ineq_tol`,
+  `act_ineq_tol_rel`).
+- For sample-wise warm-start/update behavior, keep `idx_list` stable across
+  successive calls.
+
+## Examples
 
 ```python
 import cvxpy as cp
 import torch
-
 from lao.diffapqp.layer import Layer
 
-
-# Build a supported parametric QP.
 x = cp.Variable(2, name="x")
 q = cp.Parameter(2, name="q")
-
-prob = cp.Problem(
-    cp.Minimize(0.5 * cp.sum_squares(x) + q @ x),
-    [x >= 0, x <= 10],
-)
+prob = cp.Problem(cp.Minimize(0.5 * cp.sum_squares(x) + q @ x), [x >= 0, x <= 10])
 
 layer = Layer(prob, max_n_cores=1)
+q_batch = torch.tensor([[-1.0, -2.0], [0.5, -1.5]], dtype=torch.double, requires_grad=True)
 
-# Parameters are batched torch tensors. Here batch_size = 2.
-q_batch = torch.tensor(
-    [
-        [-1.0, -2.0],
-        [0.5, -1.5],
-    ],
-    dtype=torch.double,
-    requires_grad=True,
-)
-
-primal_dict, dual_eq, dual_ineq, raw_solutions, time_batch = layer(
-    {"q": q_batch},
-    solver="OSQP",
-    reduced_kkt=True,
-)
-
-# Build any differentiable loss from the returned primal variables.
+primal_dict, *_ = layer({"q": q_batch}, solver="OSQP", reduced_kkt=True)
 loss = primal_dict["x"].sum()
 loss.backward()
-
-print(primal_dict["x"])
-print(q_batch.grad)
 ```
 
-For modified solvers that support explicit warm starts and updates, pass a
-stable `idx_list` identifying the samples in the batch:
+Warm-start/update pattern:
 
 ```python
 primal_dict, *_ = layer(
@@ -175,3 +142,14 @@ primal_dict, *_ = layer(
     reduced_kkt=True,
 )
 ```
+
+## See also
+
+- [Value-Map Layer](valuelayer.md)
+- [API Overview](../api_overview.md)
+- [Solution-Map Differentiation Theory](../theory/solution-map.md)
+- [Numerical Notes](../theory/numerical-notes.md)
+
+## References
+
+- [CVXPY Problem API](https://www.cvxpy.org/api_reference/cvxpy.problems.html)

@@ -1,7 +1,8 @@
-site_name: lao
+site_name: "LAO: Learning-Augmented Optimization"
 site_description: Math-driven documentation for differentiable affine-parametric QP/LP layers.
-repo_url: https://github.com/<your-github-username>/lao
+repo_url: https://github.com/xuwkk/lao
 repo_name: lao
+docs_dir: docs/diffapqp
 
 theme:
   name: material
@@ -26,19 +27,15 @@ extra_javascript:
 
 nav:
   - Home: index.md
-  - Installation: installation.md
+  - API Overview: api_overview.md
   - Theory:
       - Overview: theory/index.md
-      - Problem Formulation: theory/problem-formulation.md
+      - Problem Setup: theory/problem-setup.md
       - Standard Form: theory/standard-form.md
-      - Value Function Layer: theory/value-layer.md
-      - Solution Map Layer: theory/solution-layer.md
-      - Regularity And LP Notes: theory/regularity-and-lp.md
+      - Value-Map Differentiation: theory/value-map.md
+      - Solution-Map Differentiation: theory/solution-map.md
+      - Numerical Notes: theory/numerical-notes.md
+  - Development Plan: development_plan.md
   - Implementation:
-      - Code Map: implementation/code-map.md
-      - Function Usage: implementation/function-usage.md
-      - ValueFuncLayer: implementation/valuefunc-layer.md
-  - Tutorials:
-      - Benchmark Guide: tutorials/benchmarks.md
-  - References:
-      - Tests And Validation: references/tests-and-validation.md
+      - Solution-Map Layer: implementation/layer.md
+      - Value-Map Layer: implementation/valuelayer.md
