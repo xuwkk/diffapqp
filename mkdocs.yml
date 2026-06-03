@@ -1,7 +1,7 @@
-site_name: lapso
+site_name: lao
 site_description: Math-driven documentation for differentiable affine-parametric QP/LP layers.
-repo_url: https://github.com/<your-github-username>/lapso
-repo_name: lapso
+repo_url: https://github.com/<your-github-username>/lao
+repo_name: lao
 
 theme:
   name: material

@@ -10,6 +10,7 @@ with respect to the parameters for FREE (no implicit differentiation)
 
 import torch
 import numpy as np
+from ..cvxpy_compat import warn_missing_cvxpy_fork
 from ..utils import (
     _flattened_size,
     flatten_fortran_numpy_sample,
@@ -252,7 +253,7 @@ class ValueFuncLayer(torch.nn.Module):
         
         if solver.upper() in ValueFuncLayer._modified_solver_list:
             # for the modified solvers, we need to set the update and warm_start flags
-            cache_ready = getattr(cvxpy_prob, "_lapso_update_cache_ready", False)
+            cache_ready = getattr(cvxpy_prob, "_lao_update_cache_ready", False)
             # The first solve must build the solver workspace. Later solves may
             # use the custom update path exposed by the modified CVXPY fork.
             data["update"] = bool(update and cache_ready)
@@ -310,7 +311,7 @@ class ValueFuncLayer(torch.nn.Module):
         if solver.upper() in ValueFuncLayer._modified_solver_list:
             # Mark that this batch slot now has a solver workspace eligible for
             # a future custom update call.
-            cvxpy_prob._lapso_update_cache_ready = True
+            cvxpy_prob._lao_update_cache_ready = True
 
         if cvxpy_prob.status == "optimal_inaccurate":
             warnings.warn(
@@ -368,6 +369,12 @@ class ValueFuncLayer(torch.nn.Module):
         solver_args = {} if solver_args is None else solver_args
 
         warm_list = warm_start_solution_dict_list if warm_start_solution_dict_list is not None else [{} for _ in range(batch_size)]
+        warn_missing_cvxpy_fork(
+            solver,
+            warm_start=warm_start,
+            update=update,
+            warm_start_solution_dict_list=warm_list,
+        )
         
         start_time = time.time()
 

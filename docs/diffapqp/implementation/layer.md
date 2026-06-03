@@ -124,7 +124,7 @@ primal_dict, dual_eq, dual_ineq, raw_solutions, time_batch = layer(
 import cvxpy as cp
 import torch
 
-from lapso.diffapqp.layer import Layer
+from lao.diffapqp.layer import Layer
 
 
 # Build a supported parametric QP.

@@ -17,7 +17,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from lapso.utils import return_standard_form_in_cvxpy
+from lao.utils import return_standard_form_in_cvxpy
 
 
 def _to_std_param_value(value):

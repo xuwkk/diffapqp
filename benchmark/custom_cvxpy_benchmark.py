@@ -8,7 +8,7 @@ generated with benchmark_common.py.
 
 import cvxpy as cp
 from benchmark.benchmark_common import build_problem, build_dataset
-from lapso.utils import get_default_solver_args
+from lao.utils import get_default_solver_args
 import argparse
 import time
 from pprint import pprint

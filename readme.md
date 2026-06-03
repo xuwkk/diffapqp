@@ -20,7 +20,7 @@ Unlike Cvxpylayers, the varying parameters and all decision variables must be li
 
 #### Set solver arguments
 
-If not specified, the default solver arguments are used as in [utils.py](lapso/utils.py). You can pass your own settin. For example, for OSQP, you can set
+If not specified, the default solver arguments are used as in [utils.py](lao/utils.py). You can pass your own settin. For example, for OSQP, you can set
 
 ```python
 solver_args = {

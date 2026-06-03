@@ -23,7 +23,7 @@ from benchmark.benchmark_common import (
     objective_loss_batch_from_solution,
     prepare_benchmark_inputs,
 )
-from lapso.utils import get_default_solver_args
+from lao.utils import get_default_solver_args
 
 
 REFERENCE_SOLVERS = ("SCS", "CLARABEL")

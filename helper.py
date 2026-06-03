@@ -8,7 +8,7 @@ from scipy import sparse
 import cvxpy as cp
 from cvxpylayers.torch import CvxpyLayer
 
-from lapso import ValueFuncLayer, Layer
+from lao import ValueFuncLayer, Layer
 
 _SIZE_DIMS = { # (n_vars, n_eq, n_ineq)
     "xsmall": (15, 8, 18),

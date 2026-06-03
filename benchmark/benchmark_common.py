@@ -23,7 +23,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from lapso.utils import get_default_solver_args
+from lao.utils import get_default_solver_args
 
 try:
     import psutil
@@ -729,7 +729,7 @@ def print_cvxpylayers_comparison_summary(
     candidate_solution,
     reference_solution,
 ):
-    """Print compact cvxpylayers-vs-LAPSO loss difference and gradient cosines."""
+    """Print compact cvxpylayers-vs-LAO loss difference and gradient cosines."""
 
     loss_rel = relative_error(np.atleast_1d(candidate_loss), np.atleast_1d(reference_loss))
     loss_abs = max_abs_error(candidate_loss, reference_loss)

@@ -2,9 +2,9 @@
 
 This README currently focuses on three fast regression test files:
 
-- [tests/test_utils.py](/home/wx/my_project/lapso/tests/test_utils.py)
-- [tests/test_diffapqp_valuefunclayer.py](/home/wx/my_project/lapso/tests/test_diffapqp_valuefunclayer.py)
-- [tests/test_diffapqp_layer.py](/home/wx/my_project/lapso/tests/test_diffapqp_layer.py)
+- [tests/test_utils.py](test_utils.py)
+- [tests/test_diffapqp_valuefunclayer.py](test_diffapqp_valuefunclayer.py)
+- [tests/test_diffapqp_layer.py](test_diffapqp_layer.py)
 
 ## Utils Tests
 

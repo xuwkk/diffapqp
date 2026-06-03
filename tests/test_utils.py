@@ -11,10 +11,10 @@ import pytest
 pytest.importorskip("cvxpy")
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
-UTILS_PATH = REPO_ROOT / "lapso" / "utils.py"
-spec = importlib.util.spec_from_file_location("lapso_utils", UTILS_PATH)
+UTILS_PATH = REPO_ROOT / "lao" / "utils.py"
+spec = importlib.util.spec_from_file_location("lao_utils", UTILS_PATH)
 utils = importlib.util.module_from_spec(spec)
-sys.modules["lapso_utils"] = utils
+sys.modules["lao_utils"] = utils
 spec.loader.exec_module(utils)
 
 

@@ -13,13 +13,13 @@ python tutorial/user_friendly_tutorial.py
 Or with your conda env:
 
 ```bash
-conda run -n lapso python tutorial/user_friendly_tutorial.py
+conda run -n lao python tutorial/user_friendly_tutorial.py
 ```
 
 This tutorial shows:
 
 1. Build a parametric CVXPY QP.
-2. Convert it using `lapso.utils.return_standard_form_in_cvxpy(...)`.
+2. Convert it using `lao.utils.return_standard_form_in_cvxpy(...)`.
 3. Assign parameter values to both original and standardized problems.
 4. Solve both and verify objective equivalence.
 5. Inspect the standardized solution vector.
@@ -36,7 +36,7 @@ python tutorial/problem_types_demo.py
 Or:
 
 ```bash
-conda run -n lapso python tutorial/problem_types_demo.py
+conda run -n lao python tutorial/problem_types_demo.py
 ```
 
 ## Warm-Start / Update Benchmark (Custom CVXPY)
@@ -76,7 +76,7 @@ python tutorial/warmstart_update_benchmark.py --solver all --compare-cvxpylayers
 
 ## ValueFuncLayer Multi-Batch Benchmark
 
-Benchmark `lapso.diffapqp.value_layer.ValueFuncLayer` in a streaming multi-batch
+Benchmark `lao.diffapqp.value_layer.ValueFuncLayer` in a streaming multi-batch
 setting. This differentiates the optimal value `V(theta)`.
 
 This includes:
@@ -128,7 +128,7 @@ python benchmark/benchmark_value_layer.py --solver CLARABEL --samples 32 --batch
 
 ## Layer Solution-Map Multi-Batch Benchmark
 
-Benchmark `lapso.diffapqp.layer.Layer` in the same streaming multi-batch setting,
+Benchmark `lao.diffapqp.layer.Layer` in the same streaming multi-batch setting,
 but differentiate a downstream solution-map loss `sum(x*)` instead of the optimal
 value function.
 

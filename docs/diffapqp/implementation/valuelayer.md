@@ -148,7 +148,7 @@ After calling `forward()` for either `ValueFuncLayer` or `Layer`, the returned
 import cvxpy as cp
 import torch
 
-from lapso.diffapqp.value_layer import ValueFuncLayer
+from lao.diffapqp.value_layer import ValueFuncLayer
 
 
 # Build a supported parametric QP.
