@@ -7,6 +7,26 @@ import numpy as np
 import scipy.sparse as ssparse
 
 
+def _to_dense_array(matrix):
+    return matrix.toarray() if ssparse.issparse(matrix) else np.asarray(matrix)
+
+
+def _to_dense_vector(matrix):
+    return np.asarray(_to_dense_array(matrix)).reshape(-1)
+
+
+def _matrix_column(matrix, col_idx):
+    if ssparse.issparse(matrix):
+        return matrix[:, [col_idx]]
+    return matrix[:, col_idx]
+
+
+def _has_nonzero_entries(matrix):
+    if ssparse.issparse(matrix):
+        return bool(np.count_nonzero(matrix.data))
+    return bool(np.count_nonzero(np.asarray(matrix)))
+
+
 def _expr_has_parameters(expr):
     return len(expr.parameters()) > 0
 
@@ -34,9 +54,10 @@ def validate_apqp_problem(
         s.t. A x = b(theta)
              G x <= h(theta)
 
-    where parameters may appear only in the linear objective and on the
-    right-hand side of constraints. In particular, parameterized P, A, or G are
-    rejected.
+    where parameters may appear affinely in the linear objective and constraint
+    offsets. Equivalent syntactic placements such as ``x + p <= c`` are
+    accepted if CVXPY canonicalization leaves the variable coefficient matrices
+    parameter-free. Parameterized P, A, or G are rejected.
     """
     
     # minimum test
@@ -67,21 +88,18 @@ def validate_apqp_problem(
                 "constraint right-hand sides."
             )
 
-    # In CVXPY constraints, args[0] is the left-hand side and args[1] is the right-hand side.
-    # We require the left-hand side to be parameter-free so that A and G remain constant.
+    # Constraints must be affine in variables/parameters. We do not require the
+    # original CVXPY left-hand side to be parameter-free, because expressions
+    # like x + p <= c are equivalent to x <= c - p and still have constant
+    # variable coefficients after canonicalization.
     for idx, constr in enumerate(prob.constraints):
-        lhs = constr.args[0]
-        rhs = constr.args[1] if len(constr.args) > 1 else None
-        if _expr_has_parameters(lhs):
+        if not constr.expr.is_affine():
             raise ValueError(
-                f"Constraint {idx} has parameters on the left-hand side. "
-                "DiffAPQP requires constant left-hand-side matrices and allows "
-                "parameters only on the right-hand side."
+                f"Constraint {idx} is not affine. DiffAPQP supports only "
+                "affine equality and inequality constraints."
             )
-        # Parameters on the RHS are allowed.
-        _ = rhs
-    
-    # Currently we only support continuous problems: all variables must be continuous
+
+    # Currently we only support continuous problems: all variables must be continuous.
     if require_continuous:
         has_discrete_vars = any(
             bool(getattr(var, "boolean_idx", [])) or bool(getattr(var, "integer_idx", []))
@@ -92,11 +110,26 @@ def validate_apqp_problem(
                 "DiffAPQP layers currently support only continuous problems. "
                 "Relax integer/boolean variables before using the differentiable layers."
             )
-            
-        # ? Not sure if return_compiler is necessary here
-        _, _, _, int_dim, bool_dim = return_compiler(
-            prob, canonicalize_solver=canonicalize_solver
+
+    param_qp_prog, _, zero_dim, int_dim, bool_dim = return_compiler(
+        prob, canonicalize_solver=canonicalize_solver
+    )
+
+    if _has_nonzero_entries(param_qp_prog.P[:, :-1]):
+        raise ValueError(
+            "DiffAPQP does not support parameterized quadratic matrices. "
+            "Parameters may appear only in the linear objective term and "
+            "constraint offsets."
         )
+
+    no_cons = param_qp_prog.constr_size
+    if no_cons > 0 and _has_nonzero_entries(param_qp_prog.A[:-no_cons, :-1]):
+        raise ValueError(
+            "DiffAPQP does not support parameterized constraint matrices. "
+            "Parameters may shift constraint offsets, but A and G must remain constant."
+        )
+    
+    if require_continuous:
         if len(int_dim) > 0 or len(bool_dim) > 0:
             raise ValueError(
                 "DiffAPQP layers currently support only continuous problems. "
@@ -222,23 +255,23 @@ def return_standard_form(prob, sparse=False, canonicalize_solver="OSQP"):
     no_cons = param_qp_prog.constr_size
     no_var = param_qp_prog.reduced_A.var_len
 
-    # Extract the quadratic cost matrix P
-    # toarray() converts sparse matrix to dense
-    # reshape to square matrix of size no_var × no_var
-    P = param_qp_prog.P.toarray()[:,-1].reshape(no_var, no_var)
+    # Extract the constant quadratic cost matrix P without densifying the full
+    # parameter-to-P map, which has no_var**2 rows and can be enormous.
+    P = _to_dense_vector(_matrix_column(param_qp_prog.P, -1)).reshape(no_var, no_var)
     
     # Extract the linear cost vector q
-    q = param_qp_prog.q.toarray()[:-1,-1]         # q vector
-    Q_tilde = param_qp_prog.q.toarray()[:-1,:-1]  # parameter matrices
+    q_raw = _to_dense_array(param_qp_prog.q)
+    q = q_raw[:-1,-1]         # q vector
+    Q_tilde = q_raw[:-1,:-1]  # parameter matrices
 
     # Extract and reshape the constraint matrix A_tilde
     # This contains both equality (Ax=b) and inequality constraints (Gx<=h)
-    A_raw = param_qp_prog.A.toarray()
     if no_cons > 0:
+        A_const_col = _to_dense_vector(_matrix_column(param_qp_prog.A, -1))
         # A_tilde = A_raw[:int(no_cons * no_var), -1]
-        A_tilde = A_raw[:-no_cons, -1].reshape(no_var, no_cons).T
+        A_tilde = A_const_col[:-no_cons].reshape(no_var, no_cons).T
         # b_tilde = A_raw[int(no_cons * no_var):, -1]
-        b_tilde = A_raw[-no_cons:, -1]
+        b_tilde = A_const_col[-no_cons:]
     else:
         # Keep explicit empty objects for unconstrained problems.
         A_tilde = np.zeros((0, no_var))
@@ -259,9 +292,9 @@ def return_standard_form(prob, sparse=False, canonicalize_solver="OSQP"):
     # Extract the parameter coefficient matrix B_tilde
     # B_tilde = A_raw[int(no_cons * no_var):, :-1]
     if no_cons > 0:
-        B_tilde = A_raw[-no_cons:, :-1]
+        B_tilde = _to_dense_array(param_qp_prog.A[-no_cons:, :-1])
     else:
-        B_tilde = np.zeros((0, A_raw.shape[1] - 1))
+        B_tilde = np.zeros((0, param_qp_prog.A.shape[1] - 1))
 
     # Initialize dictionaries for parameter matrices
     B = {}  # For equality constraints (B_i)

@@ -22,6 +22,16 @@ class _FakeMatrix:
     def __init__(self, array):
         self._array = np.asarray(array)
 
+    @property
+    def shape(self):
+        return self._array.shape
+
+    def __getitem__(self, key):
+        return _FakeMatrix(self._array[key])
+
+    def __array__(self, dtype=None):
+        return np.asarray(self._array, dtype=dtype)
+
     def toarray(self):
         return self._array
 
@@ -116,15 +126,40 @@ def test_validate_apqp_problem_accepts_rhs_parametric_qp():
     assert utils.is_apqp_problem(prob)
 
 
-# Purpose: reject inequality constraints where parameters appear on the left-hand side.
-def test_validate_apqp_problem_rejects_parameter_on_lhs_inequality():
+# Purpose: accept affine constraints even when parameters are syntactically on the left-hand side.
+def test_validate_apqp_problem_accepts_rewritable_lhs_parameters():
     x = cp.Variable(2)
-    h = cp.Parameter(2, name="h")
-    prob = cp.Problem(cp.Minimize(cp.sum_squares(x)), [h <= x])
+    p = cp.Parameter(2, name="p")
+    c = np.array([1.0, 2.0])
 
-    with pytest.raises(ValueError, match="left-hand side"):
-        utils.validate_apqp_problem(prob)
-    assert not utils.is_apqp_problem(prob)
+    prob = cp.Problem(cp.Minimize(cp.sum_squares(x)), [p + x <= c])
+
+    utils.validate_apqp_problem(prob)
+    assert utils.is_apqp_problem(prob)
+
+
+# Purpose: accept constant matrix multiplication of a variable-plus-parameter expression.
+def test_validate_apqp_problem_accepts_constant_matrix_times_variable_plus_parameter():
+    x = cp.Variable(2)
+    p = cp.Parameter(2, name="p")
+    b = cp.Parameter(1, name="b")
+    A = np.array([[1.0, -2.0]])
+
+    prob = cp.Problem(cp.Minimize(cp.sum_squares(x)), [A @ (x + p) == b])
+
+    utils.validate_apqp_problem(prob)
+    assert utils.is_apqp_problem(prob)
+
+
+# Purpose: accept lower-bound inequalities written as x - p >= 0.
+def test_validate_apqp_problem_accepts_parameterized_lower_bound():
+    x = cp.Variable(2)
+    p = cp.Parameter(2, name="p")
+
+    prob = cp.Problem(cp.Minimize(cp.sum_squares(x)), [x - p >= 0])
+
+    utils.validate_apqp_problem(prob)
+    assert utils.is_apqp_problem(prob)
 
 
 # Purpose: reject parameterized constraint matrices, e.g. G(theta) x <= h.
@@ -133,18 +168,18 @@ def test_validate_apqp_problem_rejects_parameterized_inequality_matrix():
     a = cp.Parameter(2, name="a")
     prob = cp.Problem(cp.Minimize(cp.sum_squares(x)), [a @ x <= 1])
 
-    with pytest.raises(ValueError, match="left-hand side"):
+    with pytest.raises(ValueError, match="parameterized constraint matrices"):
         utils.validate_apqp_problem(prob)
     assert not utils.is_apqp_problem(prob)
 
 
-# Purpose: reject equality constraints where parameters appear on the left-hand side.
-def test_validate_apqp_problem_rejects_parameter_on_lhs_equality():
+# Purpose: reject non-affine constraints.
+def test_validate_apqp_problem_rejects_nonaffine_constraints():
     x = cp.Variable(2)
-    b = cp.Parameter(2, name="b")
-    prob = cp.Problem(cp.Minimize(cp.sum_squares(x)), [b == x])
+    h = cp.Parameter(2, name="h")
+    prob = cp.Problem(cp.Minimize(cp.sum_squares(x)), [cp.square(x) <= h])
 
-    with pytest.raises(ValueError, match="left-hand side"):
+    with pytest.raises(ValueError, match="QP/LP|not affine"):
         utils.validate_apqp_problem(prob)
     assert not utils.is_apqp_problem(prob)
 
@@ -349,6 +384,37 @@ def test_return_standard_form_constrained_multi_parameter_blocks(monkeypatch):
     np.testing.assert_allclose(Q["beta"], q_tilde[:, 2:4])
 
 
+# Purpose: verify the constant quadratic matrix is extracted correctly from a sparse CVXPY P map.
+def test_return_standard_form_extracts_constant_p_from_sparse_map(monkeypatch):
+    no_var = 3
+    no_cons = 1
+    p_map = np.zeros((no_var * no_var, 3))
+    p_map[:, -1] = np.eye(no_var).reshape(-1)
+    a_raw = np.zeros((no_var * no_cons + no_cons, 2))
+    a_raw[: no_var * no_cons, -1] = np.array([1.0, 2.0, 3.0])
+    a_raw[-no_cons:, -1] = 4.0
+
+    fake_prog = _FakeParamQPProg(
+        constr_size=no_cons,
+        var_len=no_var,
+        p_array=np.zeros((1, 1)),
+        q_array=np.zeros((no_var + 1, 2)),
+        a_array=a_raw,
+        param_id_to_col={-1: 0},
+        param_id_to_size={},
+        variables=[_FakeVar("x", (3,))],
+    )
+    fake_prog.P = ssparse.csc_matrix(p_map)
+
+    def _fake_return_compiler(_, **kwargs):
+        return fake_prog, {}, 1, [], []
+
+    monkeypatch.setattr(utils, "return_compiler", _fake_return_compiler)
+    P, *_ = utils.return_standard_form(prob=None)
+
+    np.testing.assert_allclose(P, np.eye(no_var))
+
+
 # Purpose: verify empty parameter dictionaries are returned cleanly when the user model has no parameters.
 def test_return_standard_form_handles_no_user_parameters(monkeypatch):
     no_var = 2
@@ -452,6 +518,26 @@ def test_canonicalization_eq_and_ineq_constraints_with_vector_parameters():
     _solve_pair_and_compare(
         prob,
         {"q": np.array([0.2, -0.4, 0.1]), "b": np.array([0.5]), "h": np.array([1.2, 1.5, 2.0])},
+    )
+
+
+# Purpose: check syntactic LHS parameters reconstruct to the same standard-form problem.
+def test_canonicalization_rewritable_lhs_parameters():
+    x = cp.Variable(2)
+    p = cp.Parameter(2, name="p")
+    b = cp.Parameter(1, name="b")
+    A = np.array([[1.0, -2.0]])
+    objective = cp.Minimize(0.5 * cp.sum_squares(x))
+    constraints = [
+        p + x <= np.array([2.0, 3.0]),
+        A @ (x + p) == b,
+        x - p >= 0,
+    ]
+    prob = cp.Problem(objective, constraints)
+
+    _solve_pair_and_compare(
+        prob,
+        {"p": np.array([0.4, -0.2]), "b": np.array([0.7])},
     )
 
 
