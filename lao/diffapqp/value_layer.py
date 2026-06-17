@@ -106,8 +106,8 @@ class ValueFuncLayer(torch.nn.Module):
         self.ori_param_size_dict = {param.name(): _flattened_size(param.shape) for param in problem.parameters()}
 
         # Convert once to affine-parametric QP standard form:
-        # Q: linear cost, B: equality RHS, H: inequality RHS.
-        # prob_data includes P, Q, q, A, G, b, h, B, H
+        # Q: linear cost, d: objective offset, B: equality RHS, H: inequality RHS.
+        # prob_data includes P, Q, q, c, d, A, G, b, h, B, H
         self.prob, self.standard_var_size_dict, self.prob_data = return_standard_form_in_cvxpy(problem, sparse=True)
         self.n_eq_standard = self.prob_data["A"].shape[0]
         self.n_ineq_standard = self.prob_data["G"].shape[0]
@@ -618,6 +618,7 @@ class ValueFuncLayer(torch.nn.Module):
             H_dict=self.prob_data["H"],
             B_dict=self.prob_data["B"],
             Q_dict=self.prob_data["Q"],
+            d_dict=self.prob_data["d"],
             ori_param_size_dict=self.ori_param_size_dict,
             ori_param_shape_dict=self.ori_param_shape_dict,
         )
@@ -648,7 +649,7 @@ class ValueFuncLayer(torch.nn.Module):
         return optimal_value_batch, primal_dict, dual_eq_batch, dual_ineq_batch, internal_soln_batch, time_batch
 
 def _ValueFunctionAutogradFn(dual_eq_batch, dual_ineq_batch, optimal_value_batch, optimal_primal_batch,
-                             H_dict, B_dict, Q_dict, ori_param_size_dict, ori_param_shape_dict):
+                             H_dict, B_dict, Q_dict, d_dict, ori_param_size_dict, ori_param_shape_dict):
     """Define the value-function autograd wrapper.
     
     Args:
@@ -659,6 +660,7 @@ def _ValueFunctionAutogradFn(dual_eq_batch, dual_ineq_batch, optimal_value_batch
         H_dict: Dictionary mapping parameter names to inequality constraint matrices
         B_dict: Dictionary mapping parameter names to equality constraint matrices
         Q_dict: Dictionary mapping parameter names to first order objective vector
+        d_dict: Dictionary mapping parameter names to scalar objective-offset vectors
         ori_param_size_dict: Dictionary of original parameter sizes (flattened)
     
     Returns:
@@ -680,6 +682,7 @@ def _ValueFunctionAutogradFn(dual_eq_batch, dual_ineq_batch, optimal_value_batch
             ctx.H_dict = H_dict
             ctx.B_dict = B_dict
             ctx.Q_dict = Q_dict
+            ctx.d_dict = d_dict
             ctx.dual_ineq_batch = dual_ineq_batch
             ctx.dual_eq_batch = dual_eq_batch
             ctx.ori_param_size_dict = ori_param_size_dict
@@ -713,19 +716,26 @@ def _ValueFunctionAutogradFn(dual_eq_batch, dual_ineq_batch, optimal_value_batch
             H_dict = ctx.H_dict
             B_dict = ctx.B_dict
             Q_dict = ctx.Q_dict
+            d_dict = ctx.d_dict
             ori_param_size_dict = ctx.ori_param_size_dict
             ori_param_shape_dict = ctx.ori_param_shape_dict
             
             # For standard form, dV/dtheta_i =
-            #   -lambda^T H_i - nu^T B_i + x*^T Q_i.
+            #   -lambda^T H_i - nu^T B_i + x*^T Q_i + d_i.
             # Scale by upstream grad_output for general scalar losses of V.
             grad_list = []
             for param_name, param_size in ori_param_size_dict.items():
+                grad_value = (
+                    -dual_ineq_batch @ H_dict[param_name]
+                    - dual_eq_batch @ B_dict[param_name]
+                    + optimal_primal_batch @ Q_dict[param_name]
+                    + d_dict[param_name]
+                )
                 grad_flat = torch.einsum(
                     "b, bj->bj",
                     grad_output[0], 
                     torch.as_tensor(
-                        -dual_ineq_batch @ H_dict[param_name] - dual_eq_batch @ B_dict[param_name] + optimal_primal_batch @ Q_dict[param_name],
+                        grad_value,
                         dtype=grad_output[0].dtype,
                         device=grad_output[0].device,
                     ),

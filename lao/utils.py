@@ -234,7 +234,7 @@ def return_standard_form(prob, sparse=False, canonicalize_solver="OSQP"):
     parameters (data) from the param_qp_prog and return the standard form.
     
     The standard form we consider is:
-    min 1/2 x^T P x + (q + sum Q_i z_i)^T x
+    min 1/2 x^T P x + (q + sum Q_i z_i)^T x + c + sum d_i^T z_i
     s.t. A x = b + sum B_i z_i
          G x <= h + sum H_i z_i
     in which x is the decision variable, z_i is the i-th parameter.
@@ -263,6 +263,8 @@ def return_standard_form(prob, sparse=False, canonicalize_solver="OSQP"):
     q_raw = _to_dense_array(param_qp_prog.q)
     q = q_raw[:-1,-1]         # q vector
     Q_tilde = q_raw[:-1,:-1]  # parameter matrices
+    c = float(q_raw[-1, -1])   # scalar objective offset
+    d_tilde = q_raw[-1, :-1]   # parameter-to-offset vectors
 
     # Extract and reshape the constraint matrix A_tilde
     # This contains both equality (Ax=b) and inequality constraints (Gx<=h)
@@ -300,6 +302,7 @@ def return_standard_form(prob, sparse=False, canonicalize_solver="OSQP"):
     B = {}  # For equality constraints (B_i)
     H = {}  # For inequality constraints (H_i)
     Q = {}  # For linear cost parameters (Q_i)
+    d = {}  # For scalar objective-offset parameters (d_i)
 
     # Get mappings for parameters
     param_id_to_col = param_qp_prog.param_id_to_col    # Maps parameter ID to starting column
@@ -322,6 +325,7 @@ def return_standard_form(prob, sparse=False, canonicalize_solver="OSQP"):
         B[name] = -B_tilde[:zero_dim, start_idx:start_idx+size]
         H[name] = B_tilde[zero_dim:, start_idx:start_idx+size]
         Q[name] = Q_tilde[:, start_idx:start_idx+size]
+        d[name] = d_tilde[start_idx:start_idx+size]
 
     if sparse:
         P = ssparse.csc_matrix(P)
@@ -332,7 +336,7 @@ def return_standard_form(prob, sparse=False, canonicalize_solver="OSQP"):
         for key in H.keys():
             H[key] = ssparse.csc_matrix(H[key])
 
-    return P, q, Q, A, G, b, h, B, H, var_name_to_size, int_dim, bool_dim # Q, B, H are dictionaries
+    return P, q, Q, c, d, A, G, b, h, B, H, var_name_to_size, int_dim, bool_dim # Q, d, B, H are dictionaries
 
 def return_standard_form_in_cvxpy(prob, sparse=False, canonicalize_solver="OSQP"):
     """
@@ -343,9 +347,9 @@ def return_standard_form_in_cvxpy(prob, sparse=False, canonicalize_solver="OSQP"
         - canonicalize_solver: cvxpy solver name used for problem stuffing
     return:
         - prob: the cvxpy problem in standard form
-        - prob_data: the data of the problem, including P, q, A, G, b, h, B (as a dictionary), H (as a dictionary)
+        - prob_data: the data of the problem, including P, q, c, A, G, b, h, Q, d, B, H
     Standard form:
-    min 1/2 x^T P x + q^T x
+    min 1/2 x^T P x + q^T x + c
     s.t. A x = b + sum B_i z_i
          G x <= h + sum H_i z_i
     in which x is the decision variable, z_i is the i-th parameter
@@ -354,18 +358,20 @@ def return_standard_form_in_cvxpy(prob, sparse=False, canonicalize_solver="OSQP"
     NOTE: Only support continuous variables, So for discrete QP, the discrete variables must be relaxed first.
     """
     
-    P, q, Q, A, G, b, h, B, H, var_name_to_size, int_dim, bool_dim = return_standard_form(
+    P, q, Q, c, d, A, G, b, h, B, H, var_name_to_size, int_dim, bool_dim = return_standard_form(
         prob, sparse=sparse, canonicalize_solver=canonicalize_solver
     )
     
     x = cp.Variable(P.shape[1])
     # Build parameters from the union of objective/constraint parameter sets.
     # Some parameters may appear only in Q (objective), or only in B/H (constraints).
-    param_keys = list(dict.fromkeys(list(Q.keys()) + list(B.keys()) + list(H.keys())))
+    param_keys = list(dict.fromkeys(list(Q.keys()) + list(d.keys()) + list(B.keys()) + list(H.keys())))
     parameters = {}
     for key in param_keys:
         if key in Q:
             size = Q[key].shape[1]
+        elif key in d:
+            size = d[key].shape[0]
         elif key in B:
             size = B[key].shape[1]
         else:
@@ -376,6 +382,7 @@ def return_standard_form_in_cvxpy(prob, sparse=False, canonicalize_solver="OSQP"
     constraints = []
     
     q_ = cp.Constant(np.zeros(P.shape[0]))
+    c_ = cp.Constant(c)
     b_ = cp.Constant(np.zeros(A.shape[0])) if A.shape[0] > 0 else None
     h_ = cp.Constant(np.zeros(G.shape[0])) if G.shape[0] > 0 else None
     
@@ -386,16 +393,18 @@ def return_standard_form_in_cvxpy(prob, sparse=False, canonicalize_solver="OSQP"
             h_ += H[key] @ parameters[key]
         if key in Q:
             q_ += Q[key] @ parameters[key]
+        if key in d:
+            c_ += d[key] @ parameters[key]
     
     if A.shape[0] > 0:
         constraints.append(A @ x == b_ + b)
     if G.shape[0] > 0:
         constraints.append(G @ x <= h_ + h)
     
-    objective = cp.Minimize(0.5 * cp.quad_form(x, cp.psd_wrap(P)) + (q_ + q) @ x)
+    objective = cp.Minimize(0.5 * cp.quad_form(x, cp.psd_wrap(P)) + (q_ + q) @ x + c_)
     prob = cp.Problem(objective, constraints)
     
-    return prob, var_name_to_size, {"P": P, "Q": Q, "q": q, "A": A, "G": G, "b": b, "h": h, "B": B, "H": H}
+    return prob, var_name_to_size, {"P": P, "Q": Q, "q": q, "c": c, "d": d, "A": A, "G": G, "b": b, "h": h, "B": B, "H": H}
 
 def get_default_solver_args(solver, eps = None):
     

@@ -240,12 +240,13 @@ def test_return_standard_form_unconstrained_multi_var_multi_param(monkeypatch):
 
     monkeypatch.setattr(utils, "return_compiler", _fake_return_compiler)
 
-    P, q, Q, A, G, b, h, B, H, var_name_to_size, int_dim, bool_dim = utils.return_standard_form(
+    P, q, Q, c, d, A, G, b, h, B, H, var_name_to_size, int_dim, bool_dim = utils.return_standard_form(
         prob=None
     )
 
     assert P.shape == (no_var, no_var)
     assert q.shape == (no_var,)
+    assert c == fake_prog.q.toarray()[-1, -1]
     assert A.shape == (0, no_var)
     assert G.shape == (0, no_var)
     assert b.shape == (0,)
@@ -259,6 +260,9 @@ def test_return_standard_form_unconstrained_multi_var_multi_param(monkeypatch):
     assert Q["p1"].shape == (no_var, 1)
     assert Q["p2"].shape == (no_var, 2)
     assert Q["pmat"].shape == (no_var, 4)
+    assert d["p1"].shape == (1,)
+    assert d["p2"].shape == (2,)
+    assert d["pmat"].shape == (4,)
     assert var_name_to_size == {"x": 2, "X": 4, "s": 1}
     assert int_dim == []
     assert bool_dim == []
@@ -297,14 +301,16 @@ def test_return_standard_form_skips_only_sentinel_minus_one(monkeypatch):
 
     monkeypatch.setattr(utils, "return_compiler", _fake_return_compiler)
 
-    P, q, Q, A, G, b, h, B, H, var_name_to_size, int_dim, bool_dim = utils.return_standard_form(
+    P, q, Q, c, d, A, G, b, h, B, H, var_name_to_size, int_dim, bool_dim = utils.return_standard_form(
         prob=None
     )
 
     assert "theta" in Q
+    assert "theta" in d
     assert "theta" in B
     assert "theta" in H
     assert Q["theta"].shape == (2, 1)
+    assert d["theta"].shape == (1,)
     assert B["theta"].shape == (1, 1)
     assert H["theta"].shape == (0, 1)
     assert var_name_to_size == {"X": 6, "s": 1}
@@ -369,7 +375,7 @@ def test_return_standard_form_constrained_multi_parameter_blocks(monkeypatch):
         return fake_prog, {1: "alpha", 2: "beta"}, zero_dim, [], []
 
     monkeypatch.setattr(utils, "return_compiler", _fake_return_compiler)
-    _, _, Q, A, G, b, h, B, H, _, _, _ = utils.return_standard_form(prob=None)
+    _, _, Q, c, d, A, G, b, h, B, H, _, _, _ = utils.return_standard_form(prob=None)
 
     np.testing.assert_allclose(A, a_tilde_expected[:zero_dim, :])
     np.testing.assert_allclose(G, -a_tilde_expected[zero_dim:, :])
@@ -382,6 +388,9 @@ def test_return_standard_form_constrained_multi_parameter_blocks(monkeypatch):
     np.testing.assert_allclose(H["beta"], b_tilde_params[zero_dim:, 2:4])
     np.testing.assert_allclose(Q["alpha"], q_tilde[:, 0:1])
     np.testing.assert_allclose(Q["beta"], q_tilde[:, 2:4])
+    assert c == 0.0
+    np.testing.assert_allclose(d["alpha"], np.array([0.0]))
+    np.testing.assert_allclose(d["beta"], np.array([0.0, 0.0]))
 
 
 # Purpose: verify the constant quadratic matrix is extracted correctly from a sparse CVXPY P map.
@@ -441,8 +450,9 @@ def test_return_standard_form_handles_no_user_parameters(monkeypatch):
         return fake_prog, {}, 1, [], []
 
     monkeypatch.setattr(utils, "return_compiler", _fake_return_compiler)
-    _, _, Q, _, _, _, _, B, H, _, _, _ = utils.return_standard_form(prob=None)
+    _, _, Q, c, d, _, _, _, _, B, H, _, _, _ = utils.return_standard_form(prob=None)
     assert Q == {}
+    assert d == {}
     assert B == {}
     assert H == {}
 
@@ -478,7 +488,7 @@ def test_return_standard_form_sparse_flag_returns_csc(monkeypatch):
         return fake_prog, {1: "p"}, 1, [], []
 
     monkeypatch.setattr(utils, "return_compiler", _fake_return_compiler)
-    P, _, _, A, G, _, _, B, H, _, _, _ = utils.return_standard_form(prob=None, sparse=True)
+    P, _, _, _, _, A, G, _, _, B, H, _, _, _ = utils.return_standard_form(prob=None, sparse=True)
 
     assert ssparse.isspmatrix_csc(P)
     assert ssparse.isspmatrix_csc(A)
@@ -497,10 +507,11 @@ def test_canonicalization_unconstrained_objective_only_parameters():
     x = cp.Variable(3)
     q = cp.Parameter(3, name="q")
     s = cp.Parameter(name="s")
-    objective = cp.Minimize(0.5 * cp.sum_squares(x) + q @ x + s * cp.sum(x))
+    r = cp.Parameter(name="r")
+    objective = cp.Minimize(0.5 * cp.sum_squares(x) + q @ x + s * cp.sum(x) + r)
     prob = cp.Problem(objective, [])
 
-    _solve_pair_and_compare(prob, {"q": np.array([1.0, -2.0, 0.3]), "s": 0.7})
+    _solve_pair_and_compare(prob, {"q": np.array([1.0, -2.0, 0.3]), "s": 0.7, "r": -1.25})
 
 
 # Purpose: check a mixed equality/inequality problem with vector parameters reconstructs the same objective value.

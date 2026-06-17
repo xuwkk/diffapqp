@@ -81,19 +81,30 @@ def test_valuefunc_layer_matches_cvxpy_value_batch():
 # Purpose: verify value-function gradients for a simple vector QP against a
 # central finite-difference directional derivative.
 def test_valuefunc_layer_gradient_matches_finite_difference_vector_qp():
-    prob, q = make_box_qp()
+    x = cp.Variable(2, name="x")
+    q = cp.Parameter(2, name="q")
+    c = cp.Parameter(name="c")
+    prob = cp.Problem(
+        cp.Minimize(0.5 * cp.sum_squares(x) + q @ x + c),
+        [x >= 0, x <= 10],
+    )
     q_np = np.array([[-1.0, -2.0]], dtype=np.float64)
+    c_np = np.array([0.7], dtype=np.float64)
     direction = np.array([0.25, -0.75], dtype=np.float64)
     q_t = torch.tensor(q_np, dtype=torch.double, requires_grad=True)
+    c_t = torch.tensor(c_np, dtype=torch.double, requires_grad=True)
 
     layer = ValueFuncLayer(prob, max_n_cores=1)
-    value, *_ = layer({"q": q_t}, solver="OSQP")
+    value, *_ = layer({"q": q_t, "c": c_t}, solver="OSQP")
     value.sum().backward()
 
     autograd_directional = float(q_t.grad.detach().numpy()[0] @ direction)
+    q.value = q_np[0]
+    c.value = c_np[0]
     finite_difference = central_difference(cvxpy_value_fn(prob, q), q_np[0], direction)
 
     np.testing.assert_allclose(autograd_directional, finite_difference, rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(c_t.grad.detach().numpy(), np.ones_like(c_np), rtol=1e-8, atol=1e-8)
 
 
 # Purpose: verify the matrix-parameter flatten/unflatten path by checking a
