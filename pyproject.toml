@@ -37,6 +37,10 @@ dependencies = [
 cvxpy-fork = [
     "cvxpy @ git+https://github.com/xuwkk/cvxpy.git@v1.9.0-lapso.6",
 ]
+proxqp = [
+    # Avoid proxsuite 0.7.x CXXABI_1.3.15 runtime issues seen with pip torch on some Linux envs.
+    "proxsuite<0.7",
+]
 # Scripts under benchmark/ and comparisons in tests/tutorials.
 benchmark = [
     "cvxpylayers==1.0.0",

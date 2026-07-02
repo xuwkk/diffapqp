@@ -16,16 +16,24 @@ For training with sample-wise warm-start and in-place problem updates on OSQP, S
 pip install "lao[cvxpy-fork]"
 ```
 
+For PROXQP, install the optional `proxqp` extra as well.
+
+```bash
+pip install "lao[cvxpy-fork,proxqp]"
+```
+
 Editable install from a clone:
 
 ```bash
 pip install -e .
 pip install -e ".[cvxpy-fork]"
+pip install -e ".[cvxpy-fork,proxqp]"  # include PROXQP support
 ```
 
 Optional extras:
 
 ```bash
+pip install "lao[proxqp]"     # PROXQP/proxsuite compatibility extra
 pip install "lao[benchmark]"   # cvxpylayers comparisons
 pip install "lao[dev]"         # pytest
 pip install "lao[docs]"        # mkdocs site
@@ -108,7 +116,7 @@ Key differences from `cvxpylayers`:
 - Flexible solver support through CVXPY's QP/conic solver stack (such as `OSQP` here).
 - Built-in warm-start and update controls (`warm_start`, `update`) for
   successive solves; the custom update path is available with
-  `pip install "lao[cvxpy-fork]"` (otherwise, the native CVXPYwarm-start behaviour is used).
+  `pip install "lao[cvxpy-fork]"` (otherwise, the native CVXPY warm-start behaviour is used).
 - Inputs are **named dictionaries** (`{"q": q_t, "b": b_t}`), not positional lists.
 - Outputs keep variable names (`primal_dict["x"]`), not only positional tuples.
 - Two layer types are built in:
