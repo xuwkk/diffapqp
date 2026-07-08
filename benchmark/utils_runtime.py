@@ -1,0 +1,147 @@
+"""Util functions during training"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import threading
+import time
+
+import numpy as np
+import torch
+from torch.utils.data import Dataset
+
+RESOURCE_SAMPLE_INTERVAL_SECONDS = 0.05
+
+try:
+    import psutil
+except ImportError:
+    psutil = None
+
+
+class ResourceUsageSampler:
+    """Sample process CPU usage and system-wide memory usage."""
+
+    def __init__(self, interval=RESOURCE_SAMPLE_INTERVAL_SECONDS):
+        self.interval = interval
+        self.cpu_samples = []
+        self.memory_samples_mb = []
+        self.baseline_memory_mb = np.nan
+        self._running = False
+        self._thread = None
+        self._process = psutil.Process(os.getpid()) if psutil is not None else None
+
+    def _child_processes(self):
+        if self._process is None:
+            return []
+        try:
+            return self._process.children(recursive=True)
+        except psutil.Error:
+            return []
+
+    def _sample_cpu_percent(self):
+        if self._process is None:
+            return np.nan
+        total = 0.0
+        try:
+            total += self._process.cpu_percent(interval=None)
+        except psutil.Error:
+            return np.nan
+        for child in self._child_processes():
+            try:
+                total += child.cpu_percent(interval=None)
+            except psutil.Error:
+                pass
+        return total
+
+    def _sample_memory_mb(self):
+        if psutil is None:
+            return np.nan
+        try:
+            return psutil.virtual_memory().used / (1024.0**2)
+        except psutil.Error:
+            return np.nan
+
+    def _run(self):
+        while self._running:
+            self.cpu_samples.append(self._sample_cpu_percent())
+            self.memory_samples_mb.append(self._sample_memory_mb())
+            time.sleep(self.interval)
+
+    def __enter__(self):
+        if self._process is None:
+            return self
+        self.baseline_memory_mb = self._sample_memory_mb()
+        self._sample_cpu_percent()
+        for child in self._child_processes():
+            try:
+                child.cpu_percent(interval=None)
+            except psutil.Error:
+                pass
+        self._running = True
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._running = False
+        if self._thread is not None:
+            self._thread.join()
+
+    def summary(self):
+        cpu_samples = np.asarray(self.cpu_samples, dtype=float)
+        cpu_samples = cpu_samples[np.isfinite(cpu_samples)]
+        memory_samples = np.asarray(self.memory_samples_mb, dtype=float)
+        memory_samples = memory_samples[np.isfinite(memory_samples)]
+
+        mean_percent = float(np.mean(cpu_samples)) if cpu_samples.size > 0 else np.nan
+        peak_percent = float(np.max(cpu_samples)) if cpu_samples.size > 0 else np.nan
+        memory_mean_mb = float(np.mean(memory_samples)) if memory_samples.size > 0 else np.nan
+        memory_peak_mb = float(np.max(memory_samples)) if memory_samples.size > 0 else np.nan
+        memory_mean_delta_mb = memory_mean_mb - self.baseline_memory_mb
+        memory_peak_delta_mb = memory_peak_mb - self.baseline_memory_mb
+
+        return {
+            "cpu_mean_percent": mean_percent,
+            "cpu_peak_percent": peak_percent,
+            "effective_cores_mean": mean_percent / 100.0,
+            "effective_cores_peak": peak_percent / 100.0,
+            "system_memory_baseline_mb": float(self.baseline_memory_mb),
+            "system_memory_mean_mb": memory_mean_mb,
+            "system_memory_peak_mb": memory_peak_mb,
+            "system_memory_mean_delta_mb": memory_mean_delta_mb,
+            "system_memory_peak_delta_mb": memory_peak_delta_mb,
+        }
+
+
+def cpu_stats_from_sampler(resource_sampler):
+    """Extract process CPU statistics from a resource sampler."""
+    resource_stats = resource_sampler.summary()
+    return {
+        "cpu_mean_percent": resource_stats["cpu_mean_percent"],
+        "cpu_peak_percent": resource_stats["cpu_peak_percent"],
+        "effective_cores_mean": resource_stats["effective_cores_mean"],
+        "effective_cores_peak": resource_stats["effective_cores_peak"],
+    }
+
+
+def memory_stats_from_sampler(resource_sampler):
+    """Extract system-memory statistics from a resource sampler."""
+    resource_stats = resource_sampler.summary()
+    return {
+        "system_memory_baseline_mb": resource_stats["system_memory_baseline_mb"],
+        "system_memory_mean_mb": resource_stats["system_memory_mean_mb"],
+        "system_memory_peak_mb": resource_stats["system_memory_peak_mb"],
+        "system_memory_mean_delta_mb": resource_stats["system_memory_mean_delta_mb"],
+        "system_memory_peak_delta_mb": resource_stats["system_memory_peak_delta_mb"],
+    }
+    
+def objective_loss_batch_from_solution(solution, q_batch, problem_type, P_matrix):
+    """Evaluate the benchmark QP/LP objective for a batch of primal solutions."""
+    if problem_type == "qp":
+        P_tensor = torch.as_tensor(P_matrix, dtype=solution.dtype, device=solution.device)
+        return 0.5 * torch.einsum(
+            "bi,ij,bj->b",
+            solution, P_tensor, solution,
+        ) + torch.einsum("bi,bi->b", q_batch, solution)
+    return torch.einsum("bi,bi->b", q_batch, solution)

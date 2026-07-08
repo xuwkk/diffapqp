@@ -150,11 +150,12 @@ def save_metric_records(
         "wall_time": wall_time_record,
         "canonical_time": canonical_time_record,
     }
-    output_dir = pathlib.Path(args.results_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_path = output_dir / f"metrics_{args.solver}.npy"
-    np.save(output_path, metrics, allow_pickle=True)
-    print(f"Saved custom CVXPY metrics to {output_path}")
+    if args.save_results:
+        output_dir = pathlib.Path(args.results_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output_path = output_dir / f"metrics_{args.solver}.npy"
+        np.save(output_path, metrics, allow_pickle=True)
+        print(f"Saved custom CVXPY metrics to {output_path}")
 
 
 def prepare_fresh_sample(args, sample_idx):
