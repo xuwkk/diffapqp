@@ -145,3 +145,18 @@ def objective_loss_batch_from_solution(solution, q_batch, problem_type, P_matrix
             solution, P_tensor, solution,
         ) + torch.einsum("bi,bi->b", q_batch, solution)
     return torch.einsum("bi,bi->b", q_batch, solution)
+
+def cosine_similarity_numpy(x, y):
+    x_flatten = np.asarray(x).reshape(x.shape[0], -1)
+    y_flatten = np.asarray(y).reshape(y.shape[0], -1)
+    if x_flatten.shape != y_flatten.shape:
+        raise ValueError(
+            f"cosine_similarity_numpy expects matching shapes, got {x_flatten.shape} and {y_flatten.shape}."
+        )
+    dot = np.einsum("bi,bi->b", x_flatten, y_flatten)
+    denom = np.linalg.norm(x_flatten, axis=1) * np.linalg.norm(y_flatten, axis=1)
+    cosine = dot / np.maximum(denom, 1e-12)
+    return float(np.mean(cosine))
+
+def rel_error_numpy(reference, target):
+    return np.mean(np.abs(reference - target) / np.maximum(np.abs(reference), 1e-12))

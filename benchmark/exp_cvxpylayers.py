@@ -15,7 +15,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     add_cvxpylayers_parser(parser)
     args = parser.parse_args()
-    pprint(vars(args))
 
     GRID = {
         "solver": ["scs", "clarabel"],

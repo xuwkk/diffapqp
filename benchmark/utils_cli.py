@@ -2,6 +2,8 @@
 Common CLI utilities for benchmark scripts
 """
 
+import os
+
 def add_custom_cvxpy_parser(parser):
     # arguments change over sweep
     parser.add_argument(
@@ -57,4 +59,11 @@ def add_cvxpylayers_parser(parser):
     parser.set_defaults(solver="scs")
     parser.set_defaults(results_dir="benchmark/results/cvxpylayers_benchmark")
     return parser
-    
+
+def add_valuefunc_parser(parser):
+    parser = add_custom_cvxpy_parser(parser)
+    parser.add_argument("--n-cores", type=int, default=32)
+    parser.add_argument("--warm-start", action="store_true", default=False)
+    parser.add_argument("--update", action="store_true", default=False)
+    parser.set_defaults(results_dir="benchmark/results/valuefunc_benchmark")
+    return parser
