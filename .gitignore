@@ -1,4 +1,5 @@
 developer_note.md
+benchmark_old/
 *.npz
 *.out
 *.npy
