@@ -121,10 +121,10 @@ if __name__ == "__main__":
                                             failure_count += 1
                                             continue
                                         success_count += 1
-                                        time.sleep(3)
+                                        time.sleep(10)
                                         
                                         print()
-                notify(f"Solutionmap benchmark completed for {problem_type} - {solver}")
+                notify(f"Solutionmap benchmark completed for group {group_name} {problem_type} - {solver}")
         
     print(f"Successfully ran {success_count}")
     print(f"Failed to run {failure_count}")

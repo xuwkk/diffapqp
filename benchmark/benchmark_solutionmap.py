@@ -28,16 +28,16 @@ if __name__ == "__main__":
     if args.problem_type == "qp" and args.regularization_eps > 0:
         raise ValueError("Regularization epsilon should only be used for LP problems")
     
-    layer = Layer(problem = data["prob"], 
-                regularization_eps = args.regularization_eps,
-                max_n_cores=max(1, args.n_cores),
-                # ! modify the default active-set tolerance
-                act_ineq_tol = 1e-3, 
-                act_ineq_tol_rel = 0
-                )
-    
-    # Run the base problem
     with ResourceUsageSampler() as memory_sampler:
+        layer = Layer(problem = data["prob"], 
+                    regularization_eps = args.regularization_eps,
+                    max_n_cores=max(1, args.n_cores),
+                    # ! modify the default active-set tolerance
+                    act_ineq_tol = 1e-3, 
+                    act_ineq_tol_rel = 0
+                    )
+    
+        # Run the base problem
         base_data = data["base_data"]
         idx_list = [i for i in range(base_data["q"].shape[0])]
         _ = layer.forward(param_dict = base_data,

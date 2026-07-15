@@ -25,11 +25,12 @@ if __name__ == "__main__":
     output_dir = pathlib.Path(args.results_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     
-    layer = ValueFuncLayer(problem = data["prob"], 
-                        max_n_cores=max(1, args.n_cores))
-    
     # Run base problem
     with ResourceUsageSampler() as memory_sampler:
+        
+        layer = ValueFuncLayer(problem = data["prob"], 
+                        max_n_cores=max(1, args.n_cores))
+        
         base_data = data["base_data"]
         idx_list = [i for i in range(base_data["q"].shape[0])]
         _ = layer.forward(param_dict = base_data,

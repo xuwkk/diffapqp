@@ -47,9 +47,6 @@ if __name__ == "__main__":
         dtype=torch.float64).requires_grad_(True)
     b_cxl = pert_data["b"].detach().clone().to(
         dtype=torch.float64).requires_grad_(True)
-
-    cxl = CvxpyLayer(prob, parameters=[q_param, h_param, b_param], 
-                    variables=[x_var])
     
     # Solver arguments in cvxpylayers format
     solver_args = {
@@ -61,6 +58,10 @@ if __name__ == "__main__":
     }
     
     with ResourceUsageSampler() as resource_sampler:
+        
+        cxl = CvxpyLayer(prob, parameters=[q_param, h_param, b_param], 
+                    variables=[x_var])
+        
         t0 = time.time()
         # the wrapper checks the internal solver arguments
         x_sol, = cxl(q_cxl, h_cxl, b_cxl, solver_args=solver_args)
