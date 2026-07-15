@@ -9,6 +9,7 @@ import sys
 from utils_cli import add_cvxpylayers_parser
 from pprint import pprint
 import time
+from finalert import notify
 
 if __name__ == "__main__":
     # Load the common arguments
@@ -29,6 +30,7 @@ if __name__ == "__main__":
         for problem_type in GRID["problem_type"]:
             for matrix_format in GRID["matrix_format"]:
                 for data_mode in GRID["data_mode"]:
+                    notify(f"Running: {solver} {problem_type} {matrix_format} {data_mode}")
                     cmd = [
                         sys.executable,
                         str(script_path),
@@ -58,6 +60,5 @@ if __name__ == "__main__":
 
                     print(f"\nRunning: {' '.join(cmd)}")
                     subprocess.run(cmd, check=True)
-                    
                     time.sleep(3)
                

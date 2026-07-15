@@ -18,6 +18,7 @@ from scipy.sparse.linalg import lsqr, minres, spsolve
 import warnings
 import multiprocessing as mp
 from multiprocessing.pool import ThreadPool
+from threadpoolctl import threadpool_limits
 
 
 def _as_dense_matrix(matrix):
@@ -343,20 +344,20 @@ class Layer(ValueFuncLayer):
         return primal_list_per_var_dict, summary.dual_eq, summary.dual_ineq, summary.raw_solutions, summary.timing
         
 def _SolutionMapAutogradFn(primal_batch,
-                           dual_ineq_batch,
-                           h_batch,
-                           active_ineq_idx_list_per_sample,
-                           prob_data,
-                           ori_var_size_dict,
-                           ori_var_shape_dict,
-                           ori_param_shape_dict,
-                           param_keys,
-                           standard_var_size_dict,
-                           reduced_kkt: bool,
-                           mode: str,
-                           mode_args: dict,
-                           max_n_cores: int,
-                           pool: ThreadPool):
+                        dual_ineq_batch,
+                        h_batch,
+                        active_ineq_idx_list_per_sample,
+                        prob_data,
+                        ori_var_size_dict,
+                        ori_var_shape_dict,
+                        ori_param_shape_dict,
+                        param_keys,
+                        standard_var_size_dict,
+                        reduced_kkt: bool,
+                        mode: str,
+                        mode_args: dict,
+                        max_n_cores: int,
+                        pool: ThreadPool):
     
     """
     Define the custom autograd function for the solution-map Layer.
@@ -536,7 +537,12 @@ def _SolutionMapAutogradFn(primal_batch,
 
     return _SolutionMapAutogradFnFn.apply
 
-def _compute_adjoint(args: tuple) -> dict:
+def _compute_adjoint(args):
+    # for preventing BLAS/OpenMP oversubscription in multiprocessing workers
+    with threadpool_limits(limits=1):
+        return _compute_adjoint_impl(args)
+
+def _compute_adjoint_impl(args: tuple) -> dict:
     """
     Compute ONE sample's adjoint vector and parameter gradients.
     

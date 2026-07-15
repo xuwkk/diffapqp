@@ -119,7 +119,7 @@ def build_problem(
     h_param = cp.Parameter(m, name="h")
     b_param = cp.Parameter(p, name="b")
 
-    x = cp.Variable(n)
+    x = cp.Variable(n, name='x')
     if problem_type == "qp":
         objective = cp.Minimize(0.5 * cp.quad_form(x, P) + q_param.T @ x)
     elif problem_type == "lp":

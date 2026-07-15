@@ -10,6 +10,8 @@ archievd/
 site/
 benchmark/results/
 output/
+*.env
+*.log
 
 !minimal_example.ipynb
 

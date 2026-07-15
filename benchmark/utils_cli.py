@@ -67,3 +67,10 @@ def add_valuefunc_parser(parser):
     parser.add_argument("--update", action="store_true", default=False)
     parser.set_defaults(results_dir="benchmark/results/valuefunc_benchmark")
     return parser
+
+def add_solutionmap_parser(parser):
+    parser = add_valuefunc_parser(parser)
+    parser.add_argument("--reduced-kkt", action="store_true", default=False)
+    parser.add_argument("--regularization-eps", type=float, default=0)
+    parser.set_defaults(results_dir="benchmark/results/solutionmap_benchmark")
+    return parser

@@ -451,6 +451,7 @@ def get_default_solver_args(solver, eps = None):
             "eps_abs": 1e-6 if eps is None else eps,
             "eps_rel": 1e-6 if eps is None else eps,
             "max_iter": 10000,
+            "backend": "sparse"  # solve the memory issue
         }
     else:
         solver_args = {}

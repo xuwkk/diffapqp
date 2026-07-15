@@ -8,8 +8,8 @@ import pathlib
 import subprocess
 import sys
 from utils_cli import add_valuefunc_parser
-from pprint import pprint
 import time
+from finalert import notify
 
 if __name__ == "__main__":
     # Load the common arguments
@@ -19,19 +19,12 @@ if __name__ == "__main__":
 
     GRID = {
         "problem_type": ["qp", "lp"],
-        "solver": ["osqp", "qpalm", "proxqp", "gurobi", "scs", "clarabel"],
+        "solver": ["osqp", "qpalm", "gurobi", "scs", "clarabel"],
         "matrix_format": ["dense", "sparse"],
         "data_mode": ["well_conditioned", "random"],
         # "warm_start": [True, False],
         # "update": [True, False],
     }
-    
-    # GRID = {
-    #     "problem_type": ["qp"],
-    #     "solver": ["proxqp"],
-    #     "matrix_format": ["dense"],
-    #     "data_mode": ["well_conditioned"],
-    # }
     
     script_path = pathlib.Path(__file__).resolve().parent / "benchmark_valuefunc.py"
     
@@ -82,5 +75,8 @@ if __name__ == "__main__":
                     time.sleep(3)
                     
                     print()
+                    
+                    notify(f"Valuefunc benchmark completed for {problem_type} {solver} {matrix_format} {data_mode}")
 
     print(f"Success count: {success_count}, Failure count: {failure_count}")
+    notify(f"Valuefunc benchmark completed with {success_count} successes and {failure_count} failures")

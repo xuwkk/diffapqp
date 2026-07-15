@@ -30,7 +30,7 @@ In the paper, the CvxpyLayers experiments are run by sweeping over the following
 The experiments are run by calling the `benchmark_cvxpylayers.py` script with the following arguments:
 
 ```bash
-OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 taskset -c 0-31 python benchmark/exp_cvxpylayers.py --save-results
+nohup taskset -c 0-31 python benchmark/exp_cvxpylayers.py --save-results > benchmark/results/cvxpylayers_benchmark/nohup_cvxpylayers.log 2>&1 &
 ```
 
 The CvxpyLayers results will be saved in the `benchmark/results/cvxpylayers_benchmark` directory and compared to the DiffAPQP solution map and value function map results.
@@ -42,7 +42,7 @@ The Value Function Layer experiments are run by sweeping over the following grid
 ```
 {
     "problem_type": ["qp", "lp"],
-    "solver": ["osqp", "qpalm", "proxqp", "gurobi", "scs", "clarabel"],
+    "solver": ["osqp", "qpalm", "gurobi", "scs", "clarabel"],
     "matrix_format": ["dense", "sparse"],
     "data_mode": ["well_conditioned", "random"],
     # "warm_start": [True, False],
@@ -53,32 +53,18 @@ The Value Function Layer experiments are run by sweeping over the following grid
 The experiments are run by calling the `benchmark_valuefunc.py` script with the following arguments:
 
 ```bash
-OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 taskset -c 0-31 python benchmark/exp_valuefunc.py --save-results
+nohup taskset -c 0-31 python benchmark/exp_valuefunc.py --save-results > benchmark/results/valuefunc_benchmark/nohup_valuefunc.log 2>&1 &
 ```
 
-or with nohup:
-
-```bash
-nohup env OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 taskset -c 0-31 python benchmark/exp_valuefunc.py --save-results --n-cores 32 > benchmark/results/valuefunc_benchmark/nohup_valuefunc.log 2>&1 &
-```
-
-The Value Function Layer results will be saved in the `benchmark/results/valuefunc_benchmark` directory and compared to the DiffAPQP solution map and value function map results.
-
-The non-convergences are summarized as follows:
-
-
-| Solver   | Problem | Matrix | Data mode        | Stage           | Logged issue               |
-| -------- | ------- | ------ | ---------------- | --------------- | -------------------------- |
-| OSQP     | LP      | dense  | random           | base solve      | `Status: user_limit`       |
-| OSQP     | LP      | sparse | random           | base solve      | `Status: user_limit`       |
-| QPALM    | LP      | dense  | well_conditioned | perturbed solve | `Status: infeasible`       |
-| QPALM    | LP      | dense  | random           | perturbed solve | `Status: infeasible`       |
-| PROXQP   | LP      | dense  | well_conditioned | base solve      | `Status: infeasible`       |
-| PROXQP   | LP      | dense  | random           | base solve      | `Status: infeasible`       |
-| PROXQP   | LP      | sparse | well_conditioned | base solve      | `Status: infeasible`       |
-| PROXQP   | LP      | sparse | random           | base solve      | `Status: infeasible`       |
-| CLARABEL | LP      | sparse | well_conditioned | base solve      | `Solver 'CLARABEL' failed` |
+The Value Function Layer results will be saved in the `benchmark/results/valuefunc_benchmark` directory and compared to the DiffAPQP solution map and value function map results in the paper
 
 
 ### Solution Map Layer Experiments
 
+The experiments are run by calling the `benchmark_solutionmap.py` script with the following arguments:
+
+```bash
+nohup taskset -c 0-31 python benchmark/exp_solutionmap.py --save-results > benchmark/results/solutionmap_benchmark/nohup_solutionmap.log 2>&1 &
+```
+
+The Solution Map Layer results will be saved in the `benchmark/results/solutionmap_benchmark` directory and compared to the DiffAPQP solution map and value function map results.
