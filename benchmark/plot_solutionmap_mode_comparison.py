@@ -330,7 +330,7 @@ def plot_mode_comparison(
     ]
     labels = (
         "CS: cold start",
-        "WS: warm start",
+        "WS: warm start only",
         "UP: update only",
         "WU: warm start + update",
     )

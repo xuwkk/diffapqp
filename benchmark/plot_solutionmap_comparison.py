@@ -18,7 +18,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import Normalize
-from matplotlib.patches import Patch
+from matplotlib.patches import Patch, Rectangle
 from matplotlib.ticker import MaxNLocator
 
 
@@ -50,6 +50,7 @@ STRATEGY_COLORS = {
 }
 BAR_STEP = 0.62
 GROUP_GAP = 0.60
+CXL_GROUP_GAP = 1.20
 GROUP_LABEL_Y = -0.17
 
 
@@ -84,12 +85,13 @@ def _scalar(results: np.lib.npyio.NpzFile, key: str) -> float:
 
 
 def _cosine(a: np.ndarray, b: np.ndarray) -> float:
-    a_flat = np.asarray(a, dtype=float).ravel()
-    b_flat = np.asarray(b, dtype=float).ravel()
-    denom = np.linalg.norm(a_flat) * np.linalg.norm(b_flat)
-    if denom == 0.0:
-        return math.nan
-    return float(np.dot(a_flat, b_flat) / denom)
+    a_flat = np.asarray(a, dtype=float).reshape(np.shape(a)[0], -1)
+    b_flat = np.asarray(b, dtype=float).reshape(np.shape(b)[0], -1)
+    if a_flat.shape != b_flat.shape:
+        raise ValueError(f"Cosine inputs must have matching shapes, got {a_flat.shape} and {b_flat.shape}.")
+    dot = np.einsum("bi,bi->b", a_flat, b_flat)
+    denom = np.linalg.norm(a_flat, axis=1) * np.linalg.norm(b_flat, axis=1)
+    return float(np.mean(dot / np.maximum(denom, 1e-12)))
 
 
 def _load_npz(path: pathlib.Path, method: str, size: str) -> dict | None:
@@ -240,6 +242,8 @@ def _metric(row: dict | None, metric: str) -> float:
         return row["forward_time"] + row["backward_time"]
     if metric == "cpu":
         return row["mean_cores"]
+    if metric == "cpu_work":
+        return row["mean_cores"] * (row["forward_time"] + row["backward_time"])
     if metric == "memory":
         return row["memory_gb"]
     raise ValueError(f"Unknown metric: {metric}")
@@ -346,7 +350,7 @@ def _plot_grouped_metric_panel(
             position += BAR_STEP
         solver_centers.append((start + position - BAR_STEP) / 2.0)
         solver_labels.append(solver)
-        position += GROUP_GAP
+        position += CXL_GROUP_GAP if solver == SOLVER_ORDER[-1] else GROUP_GAP
 
     start = position
     for solver, label in (("scs", "CXL-SCS"), ("clarabel", "CXL-CLA")):
@@ -494,11 +498,20 @@ def plot_metric_grid(
     return output_path
 
 
-def _gradient_value(row: dict | None, cvxpy_index: dict, setting: tuple[str, str, str], component: str) -> float:
+def _gradient_value(
+    row: dict | None,
+    cvxpy_index: dict,
+    setting: tuple[str, str, str],
+    component: str,
+    reference: str,
+) -> float:
     if row is None:
         return math.nan
+    if reference not in {"scs", "clarabel", "worst"}:
+        raise ValueError(f"Unknown gradient reference: {reference}")
+    ref_solvers = ("scs", "clarabel") if reference == "worst" else (reference,)
     values = []
-    for ref_solver in ("scs", "clarabel"):
+    for ref_solver in ref_solvers:
         ref = _cvxpy_row(cvxpy_index, setting, ref_solver)
         if ref is None:
             continue
@@ -512,32 +525,43 @@ def _cosine_values(
     value_index: dict,
     cvxpy_index: dict,
     component: str,
-) -> tuple[list[str], list[str], np.ndarray]:
+    reference: str,
+) -> tuple[list[str], list[str], np.ndarray, np.ndarray]:
     row_labels: list[str] = []
     columns = [
         f"{problem.upper()} {matrix[0]} {'w' if data == 'well_conditioned' else 'r'}"
         for problem, matrix, data in PANEL_SETTINGS
     ]
     values: list[list[float]] = []
+    statuses: list[list[str]] = []
 
     for solver in SOLVER_ORDER:
         for strategy in ["Full", "RKKT", "Full+reg", "RKKT+reg", "Value"]:
             label = f"{_short_solver(solver)}-{_short_strategy(strategy)}"
             row_values: list[float] = []
+            row_statuses: list[str] = []
             has_any = False
             for setting in PANEL_SETTINGS:
                 if setting[0] == "qp" and strategy in {"Full+reg", "RKKT+reg"}:
                     row_values.append(math.nan)
+                    row_statuses.append("not_applicable")
                     continue
                 row = _strategy_row(solution_index, value_index, setting, solver, strategy)
-                value = _gradient_value(row, cvxpy_index, setting, component)
+                value = _gradient_value(row, cvxpy_index, setting, component, reference)
                 row_values.append(value)
+                row_statuses.append("available" if math.isfinite(value) else "missing")
                 has_any = has_any or math.isfinite(value)
             if has_any:
                 row_labels.append(label)
                 values.append(row_values)
+                statuses.append(row_statuses)
 
-    return row_labels, columns, np.asarray(values, dtype=float)
+    return (
+        row_labels,
+        columns,
+        np.asarray(values, dtype=float),
+        np.asarray(statuses, dtype=object),
+    )
 
 
 def plot_gradient_heatmaps(
@@ -545,17 +569,22 @@ def plot_gradient_heatmaps(
     value_index: dict,
     cvxpy_index: dict,
     args: argparse.Namespace,
+    reference: str,
 ) -> pathlib.Path:
     _set_style()
-    fig, axes = plt.subplots(3, 1, figsize=(10.0, 15.8), constrained_layout=False)
+    fig, axes = plt.subplots(3, 1, figsize=(10.0, 13.2), constrained_layout=False)
     components = (("q", "q-gradient"), ("h", "h-gradient"), ("b", "b-gradient"))
     heatmaps = [
-        (component, title, *_cosine_values(solution_index, value_index, cvxpy_index, component))
+        (
+            component,
+            title,
+            *_cosine_values(solution_index, value_index, cvxpy_index, component, reference),
+        )
         for component, title in components
     ]
     norm = Normalize(vmin=0.0, vmax=1.0)
     last_image = None
-    for ax, (_, title, row_labels, columns, values) in zip(axes, heatmaps):
+    for ax, (_, title, row_labels, columns, values, statuses) in zip(axes, heatmaps):
         masked = np.ma.masked_invalid(values)
         cmap = plt.get_cmap("viridis").copy()
         cmap.set_bad(color="0.88")
@@ -565,9 +594,28 @@ def plot_gradient_heatmaps(
         ax.set_xticklabels(columns, rotation=35, ha="right", rotation_mode="anchor")
         ax.set_yticks(range(len(row_labels)))
         ax.set_yticklabels(row_labels)
-        missing_y, missing_x = np.where(np.isnan(values))
-        for y, x in zip(missing_y, missing_x):
-            ax.text(x, y, "x", ha="center", va="center", fontsize=7, color="0.35")
+        unavailable_y, unavailable_x = np.where(statuses != "available")
+        for y, x in zip(unavailable_y, unavailable_x):
+            not_applicable = statuses[y, x] == "not_applicable"
+            ax.add_patch(
+                Rectangle(
+                    (x - 0.5, y - 0.5),
+                    1.0,
+                    1.0,
+                    facecolor="0.94" if not_applicable else "0.78",
+                    edgecolor="white",
+                    linewidth=0.35,
+                )
+            )
+            ax.text(
+                x,
+                y,
+                "N/A" if not_applicable else "x",
+                ha="center",
+                va="center",
+                fontsize=6 if not_applicable else 7,
+                color="0.38" if not_applicable else "0.25",
+            )
         ax.set_xticks(np.arange(values.shape[1] + 1) - 0.5, minor=True)
         ax.set_yticks(np.arange(values.shape[0] + 1) - 0.5, minor=True)
         ax.grid(which="minor", color="white", linewidth=0.35)
@@ -580,15 +628,25 @@ def plot_gradient_heatmaps(
 
     cbar_ax = fig.add_axes([0.90, 0.18, 0.018, 0.72])
     fig.colorbar(last_image, cax=cbar_ax)
+    reference_label = {
+        "scs": "CVXPYLayers-SCS",
+        "clarabel": "CVXPYLayers-Clarabel",
+        "worst": "the worse mean against CVXPYLayers-SCS and CVXPYLayers-Clarabel",
+    }[reference]
     note = (
+        f"Reference: {reference_label}.\n"
         "Abbrev.: F=Full-KKT, R=Reduced-KKT, F+r/R+r=regularized, V=Value layer.\n"
-        "Columns: d=dense, s=sparse, w=well-conditioned, r=random; gray x=missing."
+        "Columns: d=dense, s=sparse, w=well-conditioned, r=random; "
+        "x=unsolved, N/A=regularized QP not evaluated."
     )
     fig.text(0.5, 0.025, note, ha="center", va="bottom", fontsize=10)
-    fig.subplots_adjust(left=0.18, right=0.86, bottom=0.11, top=0.965, hspace=0.34)
+    fig.subplots_adjust(left=0.18, right=0.86, bottom=0.12, top=0.965, hspace=0.22)
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    output_path = args.output_dir / f"solutionmap_gradient_cosine_with_value_{args.size}.{args.format}"
+    suffix = "" if reference == "worst" else f"_vs_{reference}"
+    output_path = args.output_dir / (
+        f"solutionmap_gradient_cosine_with_value{suffix}_{args.size}.{args.format}"
+    )
     fig.savefig(output_path, dpi=args.dpi)
     plt.close(fig)
     return output_path
@@ -634,11 +692,22 @@ def main() -> None:
             value_index,
             cvxpy_index,
             args,
+            metric="cpu_work",
+            ylabel="Estimated CPU work (core-s)",
+            filename="solutionmap_cpu_work_with_value",
+        ),
+        plot_metric_grid(
+            solution_index,
+            value_index,
+            cvxpy_index,
+            args,
             metric="memory",
             ylabel="Memory usage (GB)",
             filename="solutionmap_memory_with_value",
         ),
-        plot_gradient_heatmaps(solution_index, value_index, cvxpy_index, args),
+        plot_gradient_heatmaps(solution_index, value_index, cvxpy_index, args, "scs"),
+        plot_gradient_heatmaps(solution_index, value_index, cvxpy_index, args, "clarabel"),
+        plot_gradient_heatmaps(solution_index, value_index, cvxpy_index, args, "worst"),
     ]
     print(
         "Loaded "
