@@ -90,8 +90,14 @@ See [Adjoint configuration](#adjoint-configuration) for more details.
 
 Construct a layer once and reuse it across calls. Construction canonicalizes the
 problem and, when parallel execution is enabled, creates persistent worker
-pools. The multiprocessing path uses the `fork` start method; use
-`max_n_cores=1` on platforms that do not provide it.
+pools. Linux retains the `fork` start method used by the benchmarked
+implementation. Windows and macOS use a Loky process executor for backward
+adjoint solves. Loky does not require users to place parallel layer calls under
+an `if __name__ == "__main__":` guard.
+
+Persistent worker pools can be released explicitly with `layer.close()`.
+`SolMapLayer` can also be used as a context manager when its lifetime is
+limited to a block.
 
 ## Forward call
 

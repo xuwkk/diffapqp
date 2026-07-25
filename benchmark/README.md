@@ -2,6 +2,27 @@
 
 ## DiffAPQP
 
+### Dependencies
+
+Use Python 3.11 or later and install the benchmark dependencies from the
+repository root:
+
+```bash
+python -m pip install -e ".[benchmark]"
+python -m pip install finalert matplotlib psutil tqdm
+```
+
+The `benchmark` extra installs the CvxpyLayers reference dependency. `psutil`
+records CPU and memory usage, `matplotlib` generates figures, `tqdm` reports
+progress, and `finalert` provides completion notifications for experiment
+sweeps.
+
+Install the
+[custom CVXPY fork](https://xuwkk.github.io/diffapqp/installation/#custom-cvxpy-update-support)
+for DiffAPQP warm-start/update experiments, together with any optional solver
+backends required by the selected experiment. The `nohup` and `taskset`
+commands shown below are Linux system utilities rather than Python packages.
+
 ### Custom CVXPY Experiments
 
 The custom CVXPY experiments are run by calling the `benchmark_custom_cvxpy.py` script with the following arguments:

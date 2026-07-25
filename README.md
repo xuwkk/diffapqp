@@ -189,7 +189,7 @@ backend coverage and default arguments.
   provide runnable examples of both differentiable layers.
 - [Tests](https://github.com/xuwkk/diffapqp/blob/main/tests/README.md) cover
   canonicalization, forward solves, gradients, and package compatibility.
-- [Benchmarks](https://github.com/xuwkk/diffapqp/blob/main/benchmark/readme.md)
+- [Benchmarks](https://github.com/xuwkk/diffapqp/blob/main/benchmark/README.md)
   compare runtime, gradient agreement, CPU usage, and memory usage.
 
 ## Development

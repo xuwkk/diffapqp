@@ -29,6 +29,7 @@ dependencies = [
     "cvxpy>=1.4",
     "torch>=2.0",
     "threadpoolctl>=3.0",
+    "loky>=3.4; sys_platform == 'win32' or sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]
@@ -45,6 +46,7 @@ benchmark = [
 ]
 dev = [
     "pytest>=7.4",
+    "loky>=3.4",
 ]
 docs = [
     "mkdocs>=1.5",

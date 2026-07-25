@@ -5,11 +5,12 @@
     - Return dual variables in a dictionary, for example,
       `{"eq_cons": dual_eq, "ineq_cons": dual_ineq}`.
 
-2. Make parallel execution portable across multiprocessing start methods.
-    - Remove the unused backward process pool from `ValueFuncLayer`; its
-      parallel forward pass requires only the existing thread pool.
-    - Create the backward process pool only in `SolMapLayer`.
-    - Add an optional multiprocessing start-method setting and use the
-      platform default (`fork`, `spawn`, or `forkserver`) when it is not set.
-    - Add `spawn`-mode tests to cover Windows and macOS behavior, and document
-      the required `if __name__ == "__main__":` entry-point guard.
+2. Further refine portable parallel execution.
+    - The cross-platform compatibility path is implemented: Linux retains the
+      tested `fork` behavior, while Windows and macOS omit the unused
+      value-function process pool and use Loky for solution-map backward
+      workers without requiring an entry-point guard.
+    - Forced-Loky tests cover full- and reduced-KKT gradients and standalone
+      script execution without an `if __name__ == "__main__":` guard.
+    - A future cleanup can remove the unused Linux backward process pool from
+      `ValueFuncLayer` and expose an optional multiprocessing-context setting.

@@ -12,7 +12,9 @@ python -m pip install diffapqp
 ```
 
 The standard installation uses the public CVXPY release and supports the normal
-CVXPY solver interface.
+CVXPY solver interface. On Windows and macOS, it also installs Loky for
+guard-free process parallelism in the solution-map backward pass. Linux retains
+the existing `fork` implementation and does not install Loky at runtime.
 
 Verify the public API:
 

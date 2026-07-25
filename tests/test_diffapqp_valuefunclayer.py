@@ -11,6 +11,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from lao.diffapqp import value_layer as value_layer_module
 from lao.diffapqp.value_layer import ValueFuncLayer
 from diffapqp_test_helpers import (
     central_difference,
@@ -126,3 +127,48 @@ def test_valuefunc_layer_gradient_matches_finite_difference_matrix_qp():
     finite_difference = central_difference(cvxpy_value_fn(prob, Q), Q_np[0], direction)
 
     np.testing.assert_allclose(autograd_directional, finite_difference, rtol=1e-4, atol=1e-5)
+
+
+def test_valuefunc_parallel_nonfork_platform_uses_threads_only(monkeypatch):
+    monkeypatch.setattr(
+        value_layer_module,
+        "_should_use_fork_backward_pool",
+        lambda: False,
+    )
+    prob, _ = make_box_qp()
+    q_t = torch.tensor(
+        [[-1.0, -2.0], [-1.5, -0.5]],
+        dtype=torch.double,
+        requires_grad=True,
+    )
+
+    layer = ValueFuncLayer(prob, max_n_cores=2)
+    try:
+        assert layer.forward_pool is not None
+        assert layer.backward_pool is None
+        assert layer.backward_pool_start_method is None
+
+        value, *_ = layer({"q": q_t}, solver="OSQP")
+        value.sum().backward()
+
+        assert torch.isfinite(value).all()
+        assert torch.isfinite(q_t.grad).all()
+    finally:
+        layer.close()
+
+    assert layer.forward_pool is None
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="Linux-specific fork compatibility check",
+)
+def test_valuefunc_parallel_linux_keeps_fork_pool():
+    prob, _ = make_box_qp()
+    layer = ValueFuncLayer(prob, max_n_cores=2)
+    try:
+        assert layer.forward_pool is not None
+        assert layer.backward_pool is not None
+        assert layer.backward_pool_start_method == "fork"
+    finally:
+        layer.close()

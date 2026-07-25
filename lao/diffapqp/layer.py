@@ -15,10 +15,42 @@ import scipy.linalg as la
 import scipy.sparse as sp
 from scipy.sparse import bmat, diags
 from scipy.sparse.linalg import lsqr, minres, spsolve
+from typing import Any
 import warnings
 import multiprocessing as mp
-from multiprocessing.pool import ThreadPool
 from threadpoolctl import threadpool_limits
+
+
+class _LokyPoolAdapter:
+    """Expose the Pool methods used by Layer over a Loky process executor."""
+
+    def __init__(self, processes: int, initializer, initargs: tuple):
+        from loky import ProcessPoolExecutor
+
+        self._executor = ProcessPoolExecutor(
+            max_workers=processes,
+            initializer=initializer,
+            initargs=initargs,
+        )
+
+    def map(self, function, iterable, chunksize: int = 1):
+        return list(
+            self._executor.map(
+                function,
+                iterable,
+                chunksize=chunksize,
+            )
+        )
+
+    def submit(self, function, *args, **kwargs):
+        return self._executor.submit(function, *args, **kwargs)
+
+    def close(self) -> None:
+        self._executor.shutdown(wait=True)
+
+    def join(self) -> None:
+        # shutdown(wait=True) has already joined all workers.
+        return None
 
 
 def _as_dense_matrix(matrix):
@@ -154,6 +186,21 @@ class Layer(ValueFuncLayer):
         
         # use the regularized problem to initialize the ValueFuncLayer
         super().__init__(self.regularized_problem, max_n_cores=max_n_cores)
+        if self.max_n_cores > 1 and self.backward_pool is None:
+            # Loky provides process parallelism without requiring a __main__
+            # entry-point guard on Windows or macOS. Linux never enters this
+            # branch and retains the existing multiprocessing fork pool.
+            try:
+                self.backward_pool = _LokyPoolAdapter(
+                    processes=self.max_n_cores,
+                    initializer=value_layer_module._init_worker_backward,
+                    initargs=(self.prob_data,),
+                )
+                self.backward_pool_start_method = "loky"
+            except BaseException:
+                self.close()
+                raise
+
         self._A_row_basis = (
             _orthonormal_row_basis(self.prob_data["A"], self._ACTIVE_RANK_TOL)
             if self._PRUNE_ACTIVE_INEQ
@@ -357,7 +404,7 @@ def _SolutionMapAutogradFn(primal_batch,
                         mode: str,
                         mode_args: dict,
                         max_n_cores: int,
-                        pool: ThreadPool):
+                        pool: Any):
     
     """
     Define the custom autograd function for the solution-map Layer.
@@ -381,7 +428,7 @@ def _SolutionMapAutogradFn(primal_batch,
                 - "minres": minimum residual method
         mode_args: Dictionary of arguments for the solver for solving adjoint system
         max_n_cores: Maximum number of cores to use
-        pool: Thread pool for backward pass
+        pool: Process pool or executor for the backward pass
     Returns:
         PyTorch autograd function for computing gradients
     """
@@ -562,10 +609,9 @@ def _compute_adjoint_impl(args: tuple) -> dict:
     g, primal, dual_ineq, active_ineq_idx, h, reduced_kkt, mode, mode_args = args
     mode_args = {} if mode_args is None else dict(mode_args)
     if mp.current_process().name != "MainProcess":
-        # The backward process pool is initialized by ValueFuncLayer, so worker
-        # globals live in value_layer.py. With forked workers, this module may
-        # also inherit a stale _GLOBAL_PROB_DATA from a previous benchmark run;
-        # always prefer the pool-initialized worker data in child processes.
+        # Backward process workers are initialized with problem data in
+        # value_layer.py. Linux fork workers may also inherit stale module data
+        # from a previous benchmark run, so always prefer the initializer data.
         prob_data = value_layer_module._GLOBAL_PROB_DATA
     else:
         prob_data = _GLOBAL_PROB_DATA

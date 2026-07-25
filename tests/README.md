@@ -74,6 +74,8 @@ intentionally small and focused on the essential layer contract:
 - value matching against direct CVXPY solves
 - gradient matching against finite differences for a small vector QP
 - gradient matching against finite differences for a small matrix QP
+- thread-only forward parallelism on platforms that do not use `fork`
+- preservation of the Linux `fork` process-pool path
 
 ## Solution-map layer tests
 
@@ -86,6 +88,8 @@ intentionally small and focused on the essential layer contract:
 - LP reduced-KKT behavior on a piecewise-constant box LP solution
 - warm-start/update cache reuse
 - output and gradient shapes for matrix variables and parameters
+- Loky process-parallel gradients for full and reduced KKT systems
+- standalone Loky execution without a `__main__` entry-point guard
 
 ## Packaging and compatibility tests
 

@@ -56,16 +56,17 @@ Construct a layer once and reuse it across calls. Construction canonicalizes the
 problem and, when parallel execution is enabled, creates persistent worker
 pools.
 
-!!! warning "Current multiprocessing limitation"
-    The value-function forward pass uses a thread pool, but the current
-    constructor also creates a `fork`-based process pool when
-    `max_n_cores > 1`, even though value-function backward does not use that
-    pool. Linux supports this path. Windows does not provide `fork`, so use
-    `max_n_cores=1`. macOS provides `fork`, but Python considers it potentially
-    unsafe for multithreaded applications; use `max_n_cores=1` if stability is
-    required. Removing this unnecessary process pool and adopting
-    platform-default multiprocessing contexts is tracked in the
-    [Development Plan](../development_plan.md).
+!!! note "Platform parallelism"
+    Forward samples use a thread pool on every supported platform. On Linux,
+    the current implementation retains the existing `fork`-based backward pool
+    for benchmark compatibility, although value-function differentiation does
+    not use it. On Windows and macOS, this unused process pool is not created,
+    so parallel `ValueFuncLayer` calls do not require a multiprocessing entry
+    point guard.
+
+Persistent worker pools can be released explicitly with `layer.close()`.
+`ValueFuncLayer` can also be used as a context manager when its lifetime is
+limited to a block.
 
 ## Forward call
 

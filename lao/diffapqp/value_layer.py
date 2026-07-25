@@ -21,6 +21,7 @@ from ..utils import (
 import cvxpy as cp
 from copy import deepcopy
 import os
+import sys
 import warnings
 import time
 from threadpoolctl import threadpool_limits
@@ -36,6 +37,12 @@ def _init_worker_backward(prob_data):
     """
     global _GLOBAL_PROB_DATA
     _GLOBAL_PROB_DATA = prob_data
+
+
+def _should_use_fork_backward_pool() -> bool:
+    """Keep the existing fork path where supported, except on macOS."""
+    return sys.platform != "darwin" and "fork" in mp.get_all_start_methods()
+
 
 class ValueFuncLayer(torch.nn.Module):
     """
@@ -63,23 +70,28 @@ class ValueFuncLayer(torch.nn.Module):
         self._canonicalize(problem) # will also check the problem
         
         # Forward solves are threaded because the solver calls release most of
-        # the GIL. Backward adjoint work uses processes and receives prob_data
-        # once through the initializer to avoid repeatedly pickling large sparse
-        # matrices.
+        # the GIL. On Linux, retain the existing fork-based backward pool for
+        # benchmark compatibility. Windows and macOS leave it to SolMapLayer to
+        # create a Loky process pool because ValueFuncLayer does not use it.
         if max_n_cores == -1:
             max_n_cores = os.cpu_count()
         if max_n_cores > 1:
-            ctx_mp = mp.get_context("fork")  # or "spawn" for better safety on Windows
             self.forward_pool = ThreadPool(processes=max_n_cores)
-            # Not in use for ValueFuncLayer
-            self.backward_pool = ctx_mp.Pool(
-                processes=max_n_cores,
-                initializer=_init_worker_backward,
-                initargs=(self.prob_data,)
-            )
+            if _should_use_fork_backward_pool():
+                ctx_mp = mp.get_context("fork")
+                self.backward_pool = ctx_mp.Pool(
+                    processes=max_n_cores,
+                    initializer=_init_worker_backward,
+                    initargs=(self.prob_data,)
+                )
+                self.backward_pool_start_method = "fork"
+            else:
+                self.backward_pool = None
+                self.backward_pool_start_method = None
         else:
             self.forward_pool = None
             self.backward_pool = None
+            self.backward_pool_start_method = None
         
         self.max_n_cores = max_n_cores
         
@@ -88,6 +100,26 @@ class ValueFuncLayer(torch.nn.Module):
         # cheap warm-start vectors are cached by sample index for all samples.
         self.solution_cache_dict = {}
         self.cvxpy_prob_list = None
+
+    def close(self) -> None:
+        """Close persistent worker pools owned by this layer."""
+        if self.backward_pool is not None:
+            self.backward_pool.close()
+            self.backward_pool.join()
+            self.backward_pool = None
+            self.backward_pool_start_method = None
+
+        if self.forward_pool is not None:
+            self.forward_pool.close()
+            self.forward_pool.join()
+            self.forward_pool = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+        return False
             
     def _canonicalize(self, problem: cp.Problem) -> None:
         """
