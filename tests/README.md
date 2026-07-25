@@ -7,7 +7,7 @@ and install-surface checks.
 
 - [tests/test_utils.py](test_utils.py): canonicalization/validation utilities.
 - [tests/test_diffapqp_valuefunclayer.py](test_diffapqp_valuefunclayer.py):
-  value-map layer (`ValueFuncLayer`) behavior.
+  value-function layer (`ValueFuncLayer`) behavior.
 - [tests/test_diffapqp_layer.py](test_diffapqp_layer.py):
   solution-map layer (`Layer`) behavior.
 - [tests/test_cvxpy_compat.py](test_cvxpy_compat.py):
@@ -64,9 +64,9 @@ The current utils tests cover several different problem-shape settings:
   tests check that `return_standard_form(..., sparse=True)` returns CSC matrices
   for the system blocks and parameter blocks.
 
-## Value-map layer tests
+## Value-function layer tests
 
-`test_diffapqp_valuefunclayer.py` keeps the value-map layer
+`test_diffapqp_valuefunclayer.py` keeps the value-function layer
 (`ValueFuncLayer`) coverage
 intentionally small and focused on the essential layer contract:
 
@@ -99,8 +99,9 @@ intentionally small and focused on the essential layer contract:
 
 `test_packaging.py` checks:
 
-- `diffapqp` public API exports (`Layer`, `ValueFuncLayer`, `__version__`,
-  `has_cvxpy_fork`)
+- `diffapqp` public API exports (`SolMapLayer`, `Layer`, `ValueFuncLayer`,
+  `__version__`, `has_cvxpy_fork`)
+- `Layer` is an exact backward-compatible alias of `SolMapLayer`
 - the legacy `lao` namespace resolves to the same public classes
 - installed distribution version matches `diffapqp.__version__`
 
@@ -136,7 +137,7 @@ Run the utils tests:
 python -m pytest tests/test_utils.py -q
 ```
 
-Run the value-map layer (`ValueFuncLayer`) tests:
+Run the value-function layer (`ValueFuncLayer`) tests:
 
 ```bash
 python -m pytest tests/test_diffapqp_valuefunclayer.py -q

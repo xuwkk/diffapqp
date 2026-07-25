@@ -4,7 +4,7 @@ This folder contains user-friendly scripts that can be run directly, without `py
 
 ## Quick Start Tutorial
 
-Value-map layer tutorial (`ValueFuncLayer`):
+Value-function layer tutorial (`ValueFuncLayer`):
 
 From repo root:
 
@@ -22,13 +22,13 @@ This script shows:
 
 ## Solution-Map Tutorial
 
-Solution-map layer tutorial (`Layer`):
+Solution-map layer tutorial (`SolMapLayer`):
 
 ```bash
 python tutorial/layer_simple.py
 ```
 
-This script mirrors the value-map quick start, then compares
+This script mirrors the value-function quick start, then compares
 solution-map forward/backward behavior against `cvxpylayers` when available.
 
 ## Advanced Multi-Case Demo

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "diffapqp"
 dynamic = ["version"]
 description = "Learning-augmented optimization: differentiable APQP/APLP layers on CVXPY and PyTorch."
-readme = "readme.md"
+readme = "README.md"
 requires-python = ">=3.9"
 license = {file = "LICENSE"}
 authors = [{name = "DiffAPQP contributors"}]
@@ -55,7 +55,7 @@ docs = [
 [project.urls]
 Homepage = "https://github.com/xuwkk/diffapqp"
 Repository = "https://github.com/xuwkk/diffapqp"
-Documentation = "https://github.com/xuwkk/diffapqp#readme"
+Documentation = "https://xuwkk.github.io/diffapqp/"
 "CVXPY fork" = "https://github.com/xuwkk/cvxpy"
 
 [tool.setuptools.dynamic]

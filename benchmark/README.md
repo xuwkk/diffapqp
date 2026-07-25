@@ -1,4 +1,4 @@
-# LAO Benchmark
+# DiffAPQP Benchmark
 
 ## DiffAPQP
 
