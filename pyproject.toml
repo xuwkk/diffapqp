@@ -9,7 +9,7 @@ description = "Learning-augmented optimization: differentiable APQP/APLP layers 
 readme = "readme.md"
 requires-python = ">=3.9"
 license = {file = "LICENSE"}
-authors = [{name = "LAO contributors"}]
+authors = [{name = "DiffAPQP contributors"}]
 keywords = ["optimization", "convex", "differentiable", "pytorch", "cvxpy", "qp"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -36,6 +36,9 @@ proxqp = [
     # Avoid proxsuite 0.7.x CXXABI_1.3.15 runtime issues seen with pip torch on some Linux envs.
     "proxsuite<0.7",
 ]
+gurobi = [
+    "gurobipy",
+]
 # Scripts under benchmark/ and comparisons in tests/tutorials.
 benchmark = [
     "cvxpylayers==1.0.0",
@@ -50,9 +53,9 @@ docs = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/xuwkk/lao"
-Repository = "https://github.com/xuwkk/lao"
-Documentation = "https://github.com/xuwkk/lao#readme"
+Homepage = "https://github.com/xuwkk/diffapqp"
+Repository = "https://github.com/xuwkk/diffapqp"
+Documentation = "https://github.com/xuwkk/diffapqp#readme"
 "CVXPY fork" = "https://github.com/xuwkk/cvxpy"
 
 [tool.setuptools.dynamic]

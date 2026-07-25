@@ -1,5 +1,5 @@
 """
-User-friendly tutorial: solution-map layer (`Layer`) quick start.
+User-friendly tutorial: solution-map layer (`SolMapLayer`) quick start.
 
 Run from repo root:
     python tutorial/layer_simple.py
@@ -26,12 +26,12 @@ def _try_compare_with_cvxpylayers(prob, x_var, q_param, b_param, values, ref_x):
     try:
         import torch
         from cvxpylayers.torch import CvxpyLayer
-        from lao.diffapqp.layer import Layer
+        from diffapqp import SolMapLayer
     except Exception:
         print("Skipped: cvxpylayers/torch (or solution-map layer deps) is not available.")
         return
 
-    layer = Layer(prob, max_n_cores=1)
+    layer = SolMapLayer(prob, max_n_cores=1)
     q_layer = torch.tensor(values["q"], dtype=torch.float32).unsqueeze(0).requires_grad_(True)
     b_layer = torch.tensor(values["b"], dtype=torch.float32).unsqueeze(0).requires_grad_(True)
     primal_dict, *_ = layer(

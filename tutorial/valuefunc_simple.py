@@ -1,5 +1,5 @@
 """
-User-friendly tutorial: value-map layer (`ValueFuncLayer`) quick start.
+User-friendly tutorial: value-function layer (`ValueFuncLayer`) quick start.
 
 Run from repo root:
     python tutorial/valuefunc_simple.py
@@ -26,9 +26,9 @@ def _try_compare_with_cvxpylayers(prob, x_var, q_param, b_param, values, ref_val
     try:
         import torch
         from cvxpylayers.torch import CvxpyLayer
-        from lao.diffapqp.value_layer import ValueFuncLayer
+        from diffapqp import ValueFuncLayer
     except Exception:
-        print("Skipped: cvxpylayers/torch (or value-map layer deps) is not available.")
+        print("Skipped: cvxpylayers/torch (or value-function layer deps) is not available.")
         return
 
     layer = CvxpyLayer(prob, parameters=[q_param, b_param], variables=[x_var])
@@ -43,8 +43,8 @@ def _try_compare_with_cvxpylayers(prob, x_var, q_param, b_param, values, ref_val
     np.testing.assert_allclose(x_np, ref_x, rtol=1e-3, atol=2e-4)
     print("cvxpylayers check: PASS")
 
-    print("\n== Step 7: Compare backward gradients (value-map layer vs cvxpylayers) ==")
-    # Value-map layer backward on the value map.
+    print("\n== Step 7: Compare backward gradients (value-function layer vs cvxpylayers) ==")
+    # Value-function layer backward on the value map.
     vf_layer = ValueFuncLayer(prob, max_n_cores=1)
     q_vf = torch.tensor([[values["q"][0], values["q"][1]]], dtype=torch.float32, requires_grad=True)
     b_vf = torch.tensor([[values["b"][0]]], dtype=torch.float32, requires_grad=True)
@@ -119,4 +119,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
