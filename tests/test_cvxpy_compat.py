@@ -11,7 +11,7 @@ def test_has_cvxpy_fork_is_bool():
 
 def test_warn_missing_fork_on_update_without_fork(monkeypatch):
     monkeypatch.setattr("lao.cvxpy_compat.has_cvxpy_fork", lambda: False)
-    with pytest.warns(UserWarning, match="lao\\[cvxpy-fork\\]"):
+    with pytest.warns(UserWarning, match="xuwkk/cvxpy"):
         warn_missing_cvxpy_fork(
             "OSQP",
             warm_start=False,

@@ -12,6 +12,7 @@ benchmark/results/
 output/
 *.env
 *.log
+*.codex
 
 !minimal_example.ipynb
 

@@ -3,7 +3,7 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "lao"
+name = "diffapqp"
 dynamic = ["version"]
 description = "Learning-augmented optimization: differentiable APQP/APLP layers on CVXPY and PyTorch."
 readme = "readme.md"
@@ -32,11 +32,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Custom CVXPY fork with warm-start/update hooks for OSQP, SCS, QPALM, PROXQP.
-# The fork requires Python >=3.11. Installs over PyPI cvxpy: pip install "lao[cvxpy-fork]"
-cvxpy-fork = [
-    "cvxpy @ git+https://github.com/xuwkk/cvxpy.git@v1.9.0-lapso.7",
-]
 proxqp = [
     # Avoid proxsuite 0.7.x CXXABI_1.3.15 runtime issues seen with pip torch on some Linux envs.
     "proxsuite<0.7",
@@ -65,7 +60,7 @@ version = {attr = "lao.__version__.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["lao*"]
+include = ["diffapqp*", "lao*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

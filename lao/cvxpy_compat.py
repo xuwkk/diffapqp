@@ -1,4 +1,4 @@
-"""Detect whether the LAO CVXPY fork is installed."""
+"""Detect whether the DiffAPQP CVXPY fork is installed."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def warn_missing_cvxpy_fork(
     update: bool,
     warm_start_solution_dict_list: list | None = None,
 ) -> None:
-    """Warn when LAO-specific warm-start/update paths need the custom CVXPY fork."""
+    """Warn when DiffAPQP warm-start/update paths need the custom CVXPY fork."""
     solver_upper = str(solver).upper()
     if solver_upper not in _MODIFIED_SOLVERS or has_cvxpy_fork():
         return
@@ -60,8 +60,9 @@ def warn_missing_cvxpy_fork(
     warnings.warn(
         (
             f"Solver {solver_upper} with warm_start={warm_start} and update={update} "
-            "relies on LAO-specific CVXPY hooks. Install the fork with: "
-            'pip install "lao[cvxpy-fork]"'
+            "relies on DiffAPQP-specific CVXPY hooks. Install the fork with: "
+            'pip install "cvxpy @ '
+            'git+https://github.com/xuwkk/cvxpy.git@v1.9.0-lapso.7"'
         ),
         UserWarning,
         stacklevel=3,

@@ -14,8 +14,8 @@ and install-surface checks.
   custom-CVXPY fork detection and warnings.
 - [tests/test_packaging.py](test_packaging.py):
   public API exports and package version metadata.
-- [tests/test_cvxpy_fork_extra.py](test_cvxpy_fork_extra.py):
-  fork-extra detection smoke test (Python 3.11+ only).
+- [tests/test_cvxpy_fork_install.py](test_cvxpy_fork_install.py):
+  separately installed CVXPY-fork detection smoke test.
 
 Shared builders and finite-difference helpers live in
 `tests/diffapqp_test_helpers.py`.
@@ -99,14 +99,16 @@ intentionally small and focused on the essential layer contract:
 
 `test_packaging.py` checks:
 
-- `lao` public API exports (`Layer`, `ValueFuncLayer`, `__version__`,
+- `diffapqp` public API exports (`Layer`, `ValueFuncLayer`, `__version__`,
   `has_cvxpy_fork`)
-- installed distribution version matches `lao.__version__`
+- the legacy `lao` namespace resolves to the same public classes
+- installed distribution version matches `diffapqp.__version__`
 
-`test_cvxpy_fork_extra.py` checks:
+`test_cvxpy_fork_install.py` checks:
 
-- environment-level fork detection when `lao[cvxpy-fork]` is installed
-- test is skipped on Python `<3.11` because the fork path requires Python 3.11+
+- environment-level fork detection when the custom CVXPY fork is installed
+  separately
+- the test is skipped when stock CVXPY is installed
 
 ## Running tests
 
@@ -125,7 +127,7 @@ python -m pytest tests/test_utils.py tests/test_diffapqp_valuefunclayer.py tests
 Run packaging/compatibility tests only:
 
 ```bash
-python -m pytest tests/test_packaging.py tests/test_cvxpy_compat.py tests/test_cvxpy_fork_extra.py -q
+python -m pytest tests/test_packaging.py tests/test_cvxpy_compat.py tests/test_cvxpy_fork_install.py -q
 ```
 
 Run the utils tests:
@@ -154,5 +156,5 @@ python -m pytest tests/test_diffapqp_valuefunclayer.py
 python -m pytest tests/test_diffapqp_layer.py
 python -m pytest tests/test_packaging.py
 python -m pytest tests/test_cvxpy_compat.py
-python -m pytest tests/test_cvxpy_fork_extra.py
+python -m pytest tests/test_cvxpy_fork_install.py
 ```
