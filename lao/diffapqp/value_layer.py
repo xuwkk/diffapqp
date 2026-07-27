@@ -71,25 +71,29 @@ class ValueFuncLayer(torch.nn.Module):
         
         # Forward solves are threaded because the solver calls release most of
         # the GIL. On Linux, retain the existing fork-based backward pool for
-        # benchmark compatibility. Windows and macOS leave it to SolMapLayer to
-        # create a Loky process pool because ValueFuncLayer does not use it.
+        # benchmark compatibility. Platforms without the fork path leave it to
+        # SolMapLayer to create a backward thread pool because ValueFuncLayer
+        # does not use it.
+        available_n_cores = os.cpu_count() or 1
         if max_n_cores == -1:
-            max_n_cores = os.cpu_count()
+            max_n_cores = available_n_cores
+        else:
+            max_n_cores = min(max_n_cores, available_n_cores)
+
         if max_n_cores > 1:
             self.forward_pool = ThreadPool(processes=max_n_cores)
-            if _should_use_fork_backward_pool():
-                ctx_mp = mp.get_context("fork")
-                self.backward_pool = ctx_mp.Pool(
-                    processes=max_n_cores,
-                    initializer=_init_worker_backward,
-                    initargs=(self.prob_data,)
-                )
-                self.backward_pool_start_method = "fork"
-            else:
-                self.backward_pool = None
-                self.backward_pool_start_method = None
         else:
             self.forward_pool = None
+
+        if max_n_cores > 1 and _should_use_fork_backward_pool():
+            ctx_mp = mp.get_context("fork")
+            self.backward_pool = ctx_mp.Pool(
+                processes=max_n_cores,
+                initializer=_init_worker_backward,
+                initargs=(self.prob_data,)
+            )
+            self.backward_pool_start_method = "fork"
+        else:
             self.backward_pool = None
             self.backward_pool_start_method = None
         

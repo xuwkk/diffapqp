@@ -1,8 +1,9 @@
-"""Plot current solution-map benchmark figures from saved results.
+"""Plot solution-map benchmark figures directly from saved NPZ results.
 
-The solution-map directory can contain stale PROXQP files from older runs, so
-this script reads the exact ``Saved results to ...`` paths from the latest
-nohup log by default.  It also excludes PROXQP by solver order.
+``--results-root`` selects the platform result tree. Solution-map,
+value-function, and CvxpyLayers files are loaded from its benchmark
+subdirectories, and unsupported solvers such as PROXQP are excluded by the
+configured solver order.
 """
 
 from __future__ import annotations
@@ -10,7 +11,6 @@ from __future__ import annotations
 import argparse
 import math
 import pathlib
-import re
 
 import matplotlib
 
@@ -22,11 +22,7 @@ from matplotlib.patches import Patch, Rectangle
 from matplotlib.ticker import MaxNLocator
 
 
-SOLUTIONMAP_DIR = pathlib.Path("benchmark/results/solutionmap_benchmark")
-VALUEFUNC_DIR = pathlib.Path("benchmark/results/valuefunc_benchmark")
-CVXPYLAYERS_DIR = pathlib.Path("benchmark/results/cvxpylayers_benchmark")
-SOLUTIONMAP_LOG = SOLUTIONMAP_DIR / "nohup_solutionmap.log"
-OUTPUT_DIR = SOLUTIONMAP_DIR / "figures"
+RESULTS_ROOT = pathlib.Path("benchmark/results")
 
 SOLVER_ORDER = ("osqp", "qpalm", "gurobi", "scs", "clarabel")
 PANEL_SETTINGS = (
@@ -128,23 +124,9 @@ def _load_npz(path: pathlib.Path, method: str, size: str) -> dict | None:
         return row
 
 
-def _saved_solutionmap_paths(log_path: pathlib.Path) -> list[pathlib.Path]:
-    if not log_path.exists():
-        return []
-    text = log_path.read_text(errors="replace")
-    matches = re.findall(r"Saved results to (benchmark/results/solutionmap_benchmark/[^\s]+\.npz)", text)
-    return [pathlib.Path(path) for path in sorted(set(matches))]
-
-
 def _load_rows(args: argparse.Namespace) -> tuple[dict, dict, dict]:
-    solution_paths = _saved_solutionmap_paths(args.solutionmap_log)
-    if not solution_paths:
-        solution_paths = sorted(args.solutionmap_dir.glob("*.npz"))
-
     solution_rows = []
-    for path in solution_paths:
-        if not path.exists():
-            continue
+    for path in sorted(args.solutionmap_dir.glob("*.npz")):
         row = _load_npz(path, "solutionmap", args.size)
         if row is not None:
             solution_rows.append(row)
@@ -654,15 +636,28 @@ def plot_gradient_heatmaps(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Plot current solution-map saved benchmark results.")
-    parser.add_argument("--solutionmap-dir", type=pathlib.Path, default=SOLUTIONMAP_DIR)
-    parser.add_argument("--valuefunc-dir", type=pathlib.Path, default=VALUEFUNC_DIR)
-    parser.add_argument("--cvxpylayers-dir", type=pathlib.Path, default=CVXPYLAYERS_DIR)
-    parser.add_argument("--solutionmap-log", type=pathlib.Path, default=SOLUTIONMAP_LOG)
-    parser.add_argument("--output-dir", type=pathlib.Path, default=OUTPUT_DIR)
+    parser.add_argument(
+        "--results-root",
+        type=pathlib.Path,
+        default=RESULTS_ROOT,
+        help="Result tree containing solutionmap_benchmark, valuefunc_benchmark, and cvxpylayers_benchmark.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=pathlib.Path,
+        default=None,
+        help="Figure directory (default: <results-root>/solutionmap_benchmark/figures).",
+    )
     parser.add_argument("--size", default="large")
     parser.add_argument("--format", choices=("pdf", "png", "svg"), default="pdf")
     parser.add_argument("--dpi", type=int, default=300)
-    return parser.parse_args()
+    args = parser.parse_args()
+    args.solutionmap_dir = args.results_root / "solutionmap_benchmark"
+    args.valuefunc_dir = args.results_root / "valuefunc_benchmark"
+    args.cvxpylayers_dir = args.results_root / "cvxpylayers_benchmark"
+    if args.output_dir is None:
+        args.output_dir = args.solutionmap_dir / "figures"
+    return args
 
 
 def main() -> None:

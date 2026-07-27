@@ -1,4 +1,4 @@
-"""Plot solution-map warm-start/update mode comparisons from saved results.
+"""Plot solution-map warm-start/update mode comparisons from saved NPZ results.
 
 This plot uses solution-map benchmark outputs rather than value-function
 outputs, because the latest solution-map run contains all four combinations of
@@ -9,8 +9,9 @@ WS: warm start only
 UP: update only
 WU: warm start + update
 
-The script reads exact saved paths from ``nohup_solutionmap.log`` by default so
-old PROXQP files in the result directory are ignored.
+``--results-root`` selects the platform result tree. The script loads the
+solution-map NPZ files under that tree and excludes unsupported solvers such as
+PROXQP by the configured solver order.
 """
 
 from __future__ import annotations
@@ -18,7 +19,6 @@ from __future__ import annotations
 import argparse
 import math
 import pathlib
-import re
 
 import matplotlib
 
@@ -28,9 +28,7 @@ import numpy as np
 from matplotlib.ticker import MaxNLocator
 
 
-RESULTS_DIR = pathlib.Path("benchmark/results/solutionmap_benchmark")
-RESULTS_LOG = RESULTS_DIR / "nohup_solutionmap.log"
-OUTPUT_DIR = RESULTS_DIR / "figures"
+RESULTS_ROOT = pathlib.Path("benchmark/results")
 SOLVER_ORDER = ("osqp", "qpalm", "gurobi", "scs", "clarabel")
 PANEL_SETTINGS = (
     ("qp", "dense", "well_conditioned"),
@@ -87,23 +85,9 @@ def _scalar(results: np.lib.npyio.NpzFile, key: str) -> float:
     return float(np.ravel(results[key])[0])
 
 
-def _saved_paths(log_path: pathlib.Path) -> list[pathlib.Path]:
-    if not log_path.exists():
-        return []
-    text = log_path.read_text(errors="replace")
-    matches = re.findall(r"Saved results to (benchmark/results/solutionmap_benchmark/[^\s]+\.npz)", text)
-    return [pathlib.Path(path) for path in sorted(set(matches))]
-
-
-def _load_rows(results_dir: pathlib.Path, log_path: pathlib.Path, size: str) -> dict[tuple, dict]:
-    paths = _saved_paths(log_path)
-    if not paths:
-        paths = sorted(results_dir.glob("*.npz"))
-
+def _load_rows(results_dir: pathlib.Path, size: str) -> dict[tuple, dict]:
     rows: dict[tuple, dict] = {}
-    for path in paths:
-        if not path.exists():
-            continue
+    for path in sorted(results_dir.glob("*.npz")):
         with np.load(path, allow_pickle=True) as results:
             args = results["args"].item()
             solver = str(args["solver"]).lower()
@@ -383,9 +367,18 @@ def _lp_eps_values(raw: str) -> list[float]:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Plot solution-map warm/update modes.")
-    parser.add_argument("--results-dir", type=pathlib.Path, default=RESULTS_DIR)
-    parser.add_argument("--results-log", type=pathlib.Path, default=RESULTS_LOG)
-    parser.add_argument("--output-dir", type=pathlib.Path, default=OUTPUT_DIR)
+    parser.add_argument(
+        "--results-root",
+        type=pathlib.Path,
+        default=RESULTS_ROOT,
+        help="Result tree containing the solutionmap_benchmark directory.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=pathlib.Path,
+        default=None,
+        help="Figure directory (default: <results-root>/solutionmap_benchmark/figures).",
+    )
     parser.add_argument("--size", default="large")
     parser.add_argument(
         "--lp-regularization-eps",
@@ -394,12 +387,16 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--format", choices=("pdf", "png", "svg"), default="pdf")
     parser.add_argument("--dpi", type=int, default=300)
-    return parser.parse_args()
+    args = parser.parse_args()
+    args.results_dir = args.results_root / "solutionmap_benchmark"
+    if args.output_dir is None:
+        args.output_dir = args.results_dir / "figures"
+    return args
 
 
 def main() -> None:
     args = parse_args()
-    rows = _load_rows(args.results_dir, args.results_log, args.size)
+    rows = _load_rows(args.results_dir, args.size)
     print(f"Loaded {len(rows)} reduced-KKT solution-map rows.")
     paths = []
     for lp_regularization_eps in _lp_eps_values(args.lp_regularization_eps):

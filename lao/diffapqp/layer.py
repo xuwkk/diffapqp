@@ -18,39 +18,8 @@ from scipy.sparse.linalg import lsqr, minres, spsolve
 from typing import Any
 import warnings
 import multiprocessing as mp
+from multiprocessing.pool import ThreadPool
 from threadpoolctl import threadpool_limits
-
-
-class _LokyPoolAdapter:
-    """Expose the Pool methods used by Layer over a Loky process executor."""
-
-    def __init__(self, processes: int, initializer, initargs: tuple):
-        from loky import ProcessPoolExecutor
-
-        self._executor = ProcessPoolExecutor(
-            max_workers=processes,
-            initializer=initializer,
-            initargs=initargs,
-        )
-
-    def map(self, function, iterable, chunksize: int = 1):
-        return list(
-            self._executor.map(
-                function,
-                iterable,
-                chunksize=chunksize,
-            )
-        )
-
-    def submit(self, function, *args, **kwargs):
-        return self._executor.submit(function, *args, **kwargs)
-
-    def close(self) -> None:
-        self._executor.shutdown(wait=True)
-
-    def join(self) -> None:
-        # shutdown(wait=True) has already joined all workers.
-        return None
 
 
 def _as_dense_matrix(matrix):
@@ -187,16 +156,12 @@ class Layer(ValueFuncLayer):
         # use the regularized problem to initialize the ValueFuncLayer
         super().__init__(self.regularized_problem, max_n_cores=max_n_cores)
         if self.max_n_cores > 1 and self.backward_pool is None:
-            # Loky provides process parallelism without requiring a __main__
-            # entry-point guard on Windows or macOS. Linux never enters this
-            # branch and retains the existing multiprocessing fork pool.
+            # Non-fork platforms use shared-memory threads for portable
+            # backward parallelism. Linux never enters this branch and retains
+            # the existing multiprocessing fork pool.
             try:
-                self.backward_pool = _LokyPoolAdapter(
-                    processes=self.max_n_cores,
-                    initializer=value_layer_module._init_worker_backward,
-                    initargs=(self.prob_data,),
-                )
-                self.backward_pool_start_method = "loky"
+                self.backward_pool = ThreadPool(processes=self.max_n_cores)
+                self.backward_pool_start_method = "thread"
             except BaseException:
                 self.close()
                 raise
@@ -373,6 +338,7 @@ class Layer(ValueFuncLayer):
             mode=mode,
             mode_args=mode_args,
             pool=self.backward_pool,
+            pool_start_method=self.backward_pool_start_method,
             max_n_cores=self.max_n_cores,
         )
         
@@ -404,6 +370,7 @@ def _SolutionMapAutogradFn(primal_batch,
                         mode: str,
                         mode_args: dict,
                         max_n_cores: int,
+                        pool_start_method: str | None,
                         pool: Any):
     
     """
@@ -428,7 +395,8 @@ def _SolutionMapAutogradFn(primal_batch,
                 - "minres": minimum residual method
         mode_args: Dictionary of arguments for the solver for solving adjoint system
         max_n_cores: Maximum number of cores to use
-        pool: Process pool or executor for the backward pass
+        pool_start_method: Backward pool implementation, if any.
+        pool: Process or thread pool for the backward pass
     Returns:
         PyTorch autograd function for computing gradients
     """
@@ -473,6 +441,7 @@ def _SolutionMapAutogradFn(primal_batch,
             ctx.mode = mode
             ctx.mode_args = mode_args
             ctx.pool = pool
+            ctx.pool_start_method = pool_start_method
 
             primal_batch_tensor = torch.from_numpy(primal_batch).to(dtype=param_list[0].dtype)
             
@@ -523,6 +492,7 @@ def _SolutionMapAutogradFn(primal_batch,
             mode = ctx.mode
             mode_args = ctx.mode_args
             pool = ctx.pool
+            pool_start_method = ctx.pool_start_method
             ori_var_shape_dict = ctx.ori_var_shape_dict
             ori_param_shape_dict = ctx.ori_param_shape_dict
             param_keys = ctx.param_keys
@@ -557,6 +527,15 @@ def _SolutionMapAutogradFn(primal_batch,
             if max_n_cores == 1 or pool is None:
                 # list of dicts of gradients wrt the parameters (in standard-form variable order) for each sample
                 grad_params_list = [_compute_adjoint(arg) for arg in grad_args]
+            elif pool_start_method == "thread":
+                # threadpool_limits changes process-wide native-library state,
+                # so set it once outside the shared-memory worker calls.
+                with threadpool_limits(limits=1):
+                    grad_params_list = pool.map(
+                        _compute_adjoint_impl,
+                        grad_args,
+                        chunksize=max(1, len(grad_args)//(4*max_n_cores))
+                    )
             else:
                 grad_params_list = pool.map(
                     _compute_adjoint,

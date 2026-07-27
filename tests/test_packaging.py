@@ -6,7 +6,7 @@ from diffapqp import Layer, SolMapLayer, ValueFuncLayer, has_cvxpy_fork
 
 
 def test_public_api_exports():
-    assert diffapqp.__version__ == "0.1.0"
+    assert diffapqp.__version__ == "0.2.0"
     assert ValueFuncLayer is not None
     assert Layer is not None
     assert SolMapLayer is Layer

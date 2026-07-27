@@ -153,7 +153,7 @@ def test_solution_layer_preserves_matrix_variable_and_parameter_gradient_shapes(
 
 
 @pytest.mark.parametrize("reduced_kkt", [False, True])
-def test_solution_layer_loky_parallel_gradients_match_serial(
+def test_solution_layer_thread_parallel_gradients_match_serial(
     monkeypatch,
     reduced_kkt,
 ):
@@ -182,7 +182,7 @@ def test_solution_layer_loky_parallel_gradients_match_serial(
     parallel_layer = Layer(prob, max_n_cores=2)
     try:
         assert parallel_layer.backward_pool is not None
-        assert parallel_layer.backward_pool_start_method == "loky"
+        assert parallel_layer.backward_pool_start_method == "thread"
 
         primal_parallel, *_ = parallel_layer(
             {"q": q_parallel},
@@ -212,8 +212,8 @@ def test_solution_layer_loky_parallel_gradients_match_serial(
     assert parallel_layer.backward_pool is None
 
 
-def test_solution_layer_loky_runs_without_main_guard(tmp_path):
-    script_path = tmp_path / "loky_without_main_guard.py"
+def test_solution_layer_thread_pool_runs_without_main_guard(tmp_path):
+    script_path = tmp_path / "thread_pool_without_main_guard.py"
     script_path.write_text(
         """
 import os
@@ -240,9 +240,9 @@ q_tensor = torch.tensor(
 
 layer = Layer(problem, max_n_cores=2)
 try:
-    assert layer.backward_pool_start_method == "loky"
-    worker_pid = layer.backward_pool.submit(os.getpid).result()
-    assert worker_pid != os.getpid()
+    assert layer.backward_pool_start_method == "thread"
+    worker_pid = layer.backward_pool.apply(os.getpid)
+    assert worker_pid == os.getpid()
 
     primal, *_ = layer(
         {"q": q_tensor},
@@ -255,7 +255,7 @@ try:
 finally:
     layer.close()
 
-print("loky-no-guard-ok")
+print("thread-pool-no-guard-ok")
 """.lstrip(),
         encoding="utf-8",
     )
@@ -278,7 +278,7 @@ print("loky-no-guard-ok")
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "loky-no-guard-ok" in result.stdout
+    assert "thread-pool-no-guard-ok" in result.stdout
 
 
 @pytest.mark.skipif(

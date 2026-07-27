@@ -88,8 +88,8 @@ intentionally small and focused on the essential layer contract:
 - LP reduced-KKT behavior on a piecewise-constant box LP solution
 - warm-start/update cache reuse
 - output and gradient shapes for matrix variables and parameters
-- Loky process-parallel gradients for full and reduced KKT systems
-- standalone Loky execution without a `__main__` entry-point guard
+- shared-memory thread-parallel gradients for full and reduced KKT systems
+- standalone thread-pool execution without a `__main__` entry-point guard
 
 ## Packaging and compatibility tests
 

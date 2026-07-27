@@ -103,8 +103,12 @@ if __name__ == "__main__":
     # Load the cvxpylayers benchmark results
     # Compare with both scs and clarabel results
     # ! The comparision is only for better debugging; when evaluating, we compare them again
+    cvxpylayers_dir = pathlib.Path(args.results_dir).parent / "cvxpylayers_benchmark"
     for solver in ["SCS", "CLARABEL"]:
-        cvxpylayers_path = f"benchmark/results/cvxpylayers_benchmark/{solver}_{args.problem_type}_{args.matrix_format}_{args.data_mode}_{args.size}.npz"
+        cvxpylayers_path = cvxpylayers_dir / (
+            f"{solver}_{args.problem_type}_{args.matrix_format}_"
+            f"{args.data_mode}_{args.size}.npz"
+        )
         cvxpylayers_results = np.load(cvxpylayers_path, allow_pickle=True)
         q_grad_cxl = cvxpylayers_results["q_grad"]
         h_grad_cxl = cvxpylayers_results["h_grad"]

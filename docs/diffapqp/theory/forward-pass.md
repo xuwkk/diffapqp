@@ -155,6 +155,11 @@ template. DiffAPQP can solve those instances concurrently up to
 `max_n_cores`. This is outer sample parallelism; native solver or BLAS threads
 are a separate source of parallelism.
 
+For `SolMapLayer`, `max_n_cores` also controls adjoint workers without changing
+the selected full- or reduced-KKT formulation. Linux uses the existing fork
+process pool, while Windows and macOS use shared-memory threads. See the
+[`SolMapLayer` constructor](../implementation/solution-map-layer.md#constructor).
+
 The first forward call establishes the reusable per-slot problem list and the
 largest supported batch size for that layer instance. Input shapes, CPU
 conversion, worker behavior, and platform limitations are documented in:

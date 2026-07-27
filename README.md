@@ -21,6 +21,10 @@ partially funded by EPSRC under Grant EP/Y025946/1.
 - Please also refer to our preprint paper: Structured Differentiable Optimization for Efficient Decision-focused Learning in Power Systems and 
 - power system application repository: diffapqp-power-system.
 
+DiffAPQP has been tested on
+- Ubuntu 20.04.6 LTS; two Intel Xeon Gold 6230R processors; 256 GB RAM based on `DiffAPQP-v0.1.0` (the benchmark results can be found in the paper)
+- macOS Tahoe 26.5.2; Apple M1 Pro processor; 32 GB RAM based on `DiffAPQP-v0.2.0` (the benchmark results can be found [here](https://github.com/xuwkk/diffapqp/tree/main/benchmark/results_macos/solutionmap_benchmark)).
+
 ## Highlights
 
 - **Native CVXPY modeling:** parameter and variable names become the keys of
@@ -110,6 +114,19 @@ print(q_batch.grad)
 The leading tensor dimension is the batch dimension. Input keys must match the
 names of CVXPY parameters, and `primal_dict` restores the names and shapes of
 the original CVXPY variables.
+
+## Parallel Execution
+
+`max_n_cores` controls both forward sample workers and solution-map backward
+workers. `1` selects serial execution, `-1` selects all available CPUs, and
+requested worker counts are capped at `os.cpu_count()`.
+
+Forward samples use threads on every platform. Solution-map adjoint solves keep
+the existing fork-based process pool on Linux and use a shared-memory thread
+pool on Windows and macOS. Each backward worker limits nested BLAS/OpenMP work
+to one native thread to avoid oversubscription. See the
+[solution-map constructor](https://xuwkk.github.io/diffapqp/implementation/solution-map-layer/#constructor)
+for details.
 
 ## Choose a Layer
 

@@ -13,6 +13,8 @@ output/
 *.env
 *.log
 *.codex
+test.py
+!benchmark/results_macos/solutionmap_benchmark/figures/**
 
 !minimal_example.ipynb
 

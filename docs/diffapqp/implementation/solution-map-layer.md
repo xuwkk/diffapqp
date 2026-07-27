@@ -55,10 +55,10 @@ SolMapLayer(
 : Supported continuous APQP/APLP problem described above.
 
 `max_n_cores` : `int`, default `os.cpu_count()`
-: Maximum number of outer sample workers. `1` selects serial forward and
-  backward execution; `-1` is converted to `os.cpu_count()`. This setting does
-  not establish CPU affinity. For `max_n_cores > 1`, forward samples use a
-  thread pool and adjoint solves use a process pool.
+: Maximum number of outer forward and backward sample workers. `1` selects
+  serial execution and `-1` is converted to `os.cpu_count()`. Requested worker
+  counts are capped at the CPU count reported by the operating system. This
+  setting does not establish CPU affinity.
 
 `regularization_eps` : `float`, default `0.0`
 : Nonnegative coefficient used to replace the supplied objective
@@ -89,11 +89,11 @@ $$
 See [Adjoint configuration](#adjoint-configuration) for more details.
 
 Construct a layer once and reuse it across calls. Construction canonicalizes the
-problem and, when parallel execution is enabled, creates persistent worker
-pools. Linux retains the `fork` start method used by the benchmarked
-implementation. Windows and macOS use a Loky process executor for backward
-adjoint solves. Loky does not require users to place parallel layer calls under
-an `if __name__ == "__main__":` guard.
+problem and creates the configured forward worker pool. Linux retains the
+`fork`-based backward process pool used by the benchmarked implementation.
+Windows and macOS use a shared-memory thread pool for parallel adjoint solves,
+avoiding process startup and problem-data serialization. The thread backend
+does not require an `if __name__ == "__main__":` guard.
 
 Persistent worker pools can be released explicitly with `layer.close()`.
 `SolMapLayer` can also be used as a context manager when its lifetime is
